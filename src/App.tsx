@@ -16,7 +16,9 @@ import {
   BRANCH_CONFIG,
   ExpenseItem,
   UserAccount,
-  UserInvite
+  UserInvite,
+  SalesCommission,
+  CommissionStatus
 } from './types';
 import { INITIAL_TICKETS, INITIAL_VISAS, INITIAL_COMMENTS } from './data/initialData';
 import { 
@@ -28,8 +30,14 @@ import {
   subscribeToCurrentUserAccount,
   subscribeToAllUserAccounts,
   subscribeToAllUserInvites,
+  subscribeToUserSalesCommissions,
+  subscribeToAllSalesCommissions,
+  saveSalesCommissionToFirestore,
+  updateSalesCommissionStatus,
+  deleteSalesCommissionFromFirestore,
   ensureOrCreateUserAccount,
   formatReadableFirestoreError,
+  isQuotaExceededError,
   RegistrationFormData,
   saveTicketToFirestore, 
   deleteTicketFromFirestore, 
@@ -59,6 +67,7 @@ import { CompanySettingsModal } from './components/CompanySettingsModal';
 import { UserAccountsModal } from './components/UserAccountsModal';
 import { FinancialAccountingView } from './components/FinancialAccountingView';
 import { PassengerDossierTracker } from './components/PassengerDossierTracker';
+import { AddCommissionModal } from './components/AddCommissionModal';
 
 export default function App() {
   // Firebase Auth & User Account state
@@ -66,10 +75,15 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [currentUserAccount, setCurrentUserAccount] = useState<UserAccount | null>(null);
   const [allUserAccounts, setAllUserAccounts] = useState<UserAccount[]>([]);
   const [allUserInvites, setAllUserInvites] = useState<UserInvite[]>([]);
+  const [commissions, setCommissions] = useState<SalesCommission[]>([]);
   const [isUserAccountsOpen, setIsUserAccountsOpen] = useState(false);
+  const [isAddCommissionOpen, setIsAddCommissionOpen] = useState(false);
+  const [preselectedCommissionUserId, setPreselectedCommissionUserId] = useState<string | null>(null);
+  const [editingCommission, setEditingCommission] = useState<SalesCommission | null>(null);
   const pendingRegistrationRef = useRef<RegistrationFormData | null>(null);
   const unsubAccountRef = useRef<(() => void) | null>(null);
 
@@ -87,6 +101,7 @@ export default function App() {
     setCurrentUserAccount(null);
     setAllUserAccounts([]);
     setAllUserInvites([]);
+    setCommissions([]);
     setTickets([]);
     setVisas([]);
     setComments([]);
@@ -183,11 +198,18 @@ export default function App() {
           }
         },
         (err) => {
+          if (isQuotaExceededError(err)) {
+            setQuotaExceeded(true);
+            return;
+          }
           setAuthError(formatReadableFirestoreError(err));
         }
       );
     } catch (err) {
       console.error('Failed to load or create user account:', err);
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+      }
       setAuthError(formatReadableFirestoreError(err));
     } finally {
       setAuthLoading(false);
@@ -269,6 +291,29 @@ export default function App() {
     };
   }, [authReady, currentUserAccount?.uid, currentUserAccount?.role, currentUserAccount?.status]);
 
+  // Sales Commissions Real-time Subscription (User sees own commissions; Admin sees all)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !currentUserAccount || currentUserAccount.status !== 'Active') {
+      setCommissions([]);
+      return;
+    }
+
+    const onCommissionError = (err: Error) => {
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+      }
+    };
+
+    if (currentUserAccount.role === 'Admin') {
+      return subscribeToAllSalesCommissions((list) => setCommissions(list), onCommissionError);
+    }
+    return subscribeToUserSalesCommissions(
+      currentUserAccount.uid,
+      (list) => setCommissions(list),
+      onCommissionError
+    );
+  }, [authReady, firebaseUser?.uid, currentUserAccount?.uid, currentUserAccount?.role, currentUserAccount?.status]);
+
   // Firestore Real-time Live Sync (attached ONLY when auth is ready and user is Active)
   useEffect(() => {
     if (!authReady || !firebaseUser || !currentUserAccount || currentUserAccount.status !== 'Active') {
@@ -278,33 +323,39 @@ export default function App() {
     // Check if initial seeding is needed ONLY for brand-new uninitialized database
     checkAndSeedInitialDataIfNeeded(INITIAL_TICKETS, INITIAL_VISAS, INITIAL_COMMENTS);
 
+    const handleSyncError = (err: Error) => {
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+      }
+    };
+
     const unsubTickets = subscribeToTickets((fireTickets) => {
       if (Array.isArray(fireTickets)) {
         setTickets(fireTickets);
       }
-    });
+    }, handleSyncError);
 
     const unsubVisas = subscribeToVisas((fireVisas) => {
       if (Array.isArray(fireVisas)) {
         setVisas(fireVisas);
       }
-    });
+    }, handleSyncError);
 
     const unsubComments = subscribeToComments((fireComments) => {
       setComments(fireComments);
-    });
+    }, handleSyncError);
 
     const unsubExpenses = subscribeToExpenses((fireExpenses) => {
       if (Array.isArray(fireExpenses)) {
         setExpenses(fireExpenses);
       }
-    });
+    }, handleSyncError);
 
     const unsubProfile = subscribeToCompanyProfile((fireProfile) => {
       if (fireProfile && fireProfile.companyName) {
         setCompanyProfile(fireProfile);
       }
-    });
+    }, handleSyncError);
 
     return () => {
       unsubTickets();
@@ -602,6 +653,53 @@ export default function App() {
     deleteExpenseFromFirestore(id);
   };
 
+  // Sales Commission Handlers
+  const handleSaveCommission = async (
+    commission: SalesCommission,
+    options?: { preserveStatusIfExists?: boolean }
+  ) => {
+    const isAdminUser = currentUserAccount?.role === 'Admin';
+    const existing = commissions.find(c => c.id === commission.id);
+    if (existing && !isAdminUser && existing.status !== 'Pending') {
+      return;
+    }
+    const mergedCommission: SalesCommission = existing
+      ? {
+          ...commission,
+          createdAt: existing.createdAt,
+          createdBy: existing.createdBy,
+          status:
+            options?.preserveStatusIfExists && existing.status
+              ? existing.status
+              : commission.status,
+        }
+      : commission;
+
+    setCommissions(prev => {
+      const exists = prev.some(c => c.id === mergedCommission.id);
+      const next = exists
+        ? prev.map(c => (c.id === mergedCommission.id ? mergedCommission : c))
+        : [mergedCommission, ...prev];
+      return next.sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
+    });
+    await saveSalesCommissionToFirestore(mergedCommission, {
+      preserveStatusIfExists: options?.preserveStatusIfExists,
+      isAdmin: isAdminUser,
+    });
+  };
+
+  const handleUpdateCommissionStatus = async (id: string, status: CommissionStatus) => {
+    setCommissions(prev =>
+      prev.map(c => (c.id === id ? { ...c, status, updatedAt: new Date().toISOString() } : c))
+    );
+    await updateSalesCommissionStatus(id, status);
+  };
+
+  const handleDeleteCommission = async (id: string) => {
+    setCommissions(prev => prev.filter(c => c.id !== id));
+    await deleteSalesCommissionFromFirestore(id);
+  };
+
   // Map comment count
   const commentsCountMap = comments.reduce((acc, c) => {
     acc[c.targetId] = (acc[c.targetId] || 0) + 1;
@@ -681,54 +779,57 @@ export default function App() {
         </div>
       )}
 
-      {/* Active Branch Context Notification Bar */}
+      {/* Firestore Free-Tier Quota Notice */}
+      {quotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-300 px-4 py-2.5 text-xs text-amber-950">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <strong className="font-bold">Firestore Daily Free Read Quota Reached:</strong>{' '}
+              Showing locally cached records. Free daily read limits reset automatically tomorrow, or you can upgrade this database in Firebase Console.
+            </div>
+            <div className="flex items-center space-x-2 shrink-0">
+              <a
+                href="https://console.firebase.google.com/project/eternal-mark-404716/firestore/databases/ai-studio-travelticketvisa-5ba60ab9-0e51-4e0c-bef2-282568d52a0f/data?openUpgradeDialog=true"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg transition-colors"
+              >
+                Upgrade Database
+              </a>
+              <button
+                type="button"
+                onClick={() => setQuotaExceeded(false)}
+                className="px-2 py-1 text-amber-800 hover:bg-amber-200/60 rounded-lg font-semibold cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active Branch Context Bar */}
       {selectedBranch === 'Dubai' && (
-        <div className="bg-gradient-to-r from-emerald-950 via-slate-900 to-emerald-900 text-white border-b border-emerald-500/40 px-4 py-2.5 shadow-md">
+        <div className="bg-emerald-950 text-white border-b border-emerald-800/70 px-4 py-2">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
             <div className="flex items-center space-x-2.5">
-              <span className="text-2xl drop-shadow">🇦🇪</span>
-              <div>
-                <div className="flex items-center space-x-2">
-                  <span className="font-black text-emerald-300 uppercase tracking-wider text-xs">
-                    DUBAI BRANCH SYSTEM ACTIVE
-                  </span>
-                  <span className="bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 px-2 py-0.2 rounded-full font-mono text-[10px]">
-                    UAE Office
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-300 font-medium">
-                  Coastal building, Al tawar center Dubai • Tel: +971 52 263 6372 • Currency: AED
-                </div>
+              <span className="text-lg">🇦🇪</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-bold text-emerald-300">Dubai Branch</span>
+                <span className="text-slate-400">·</span>
+                <span className="text-slate-300">Coastal building, Al tawar center Dubai · AED</span>
               </div>
             </div>
 
             <div className="flex items-center space-x-2 shrink-0">
-              <span className="bg-emerald-900/70 border border-emerald-500/40 px-2.5 py-1 rounded-lg text-[11px] font-mono text-emerald-200">
-                {dubaiVisas.length} Visas • {dubaiTickets.length} Tickets • {dubaiExpenses.length} Expenses
+              <span className="text-[11px] font-mono text-emerald-200 tabular-nums">
+                {dubaiVisas.length} Visas · {dubaiTickets.length} Tickets · {dubaiExpenses.length} Expenses
               </span>
               <button
-                onClick={() => {
-                  setEditingVisa(null);
-                  setIsAddVisaOpen(true);
-                }}
-                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                + Dubai Visa
-              </button>
-              <button
-                onClick={() => {
-                  setEditingTicket(null);
-                  setIsAddTicketOpen(true);
-                }}
-                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-bold transition-colors cursor-pointer"
-              >
-                + Dubai Ticket
-              </button>
-              <button
                 onClick={() => setSelectedBranch('All')}
-                className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11px] font-medium transition-colors cursor-pointer"
+                className="px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white rounded-md text-[11px] font-medium transition-colors cursor-pointer"
               >
-                View All
+                All Branches
               </button>
             </div>
           </div>
@@ -736,34 +837,26 @@ export default function App() {
       )}
 
       {selectedBranch === 'Negombo' && (
-        <div className="bg-gradient-to-r from-blue-950 via-slate-900 to-blue-900 text-white border-b border-blue-500/40 px-4 py-2.5 shadow-md">
+        <div className="bg-slate-900 text-white border-b border-blue-900/70 px-4 py-2">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
             <div className="flex items-center space-x-2.5">
-              <span className="text-2xl drop-shadow">🇱🇰</span>
-              <div>
-                <div className="flex items-center space-x-2">
-                  <span className="font-black text-blue-300 uppercase tracking-wider text-xs">
-                    NEGOMBO BRANCH SYSTEM ACTIVE
-                  </span>
-                  <span className="bg-blue-500/20 text-blue-200 border border-blue-400/30 px-2 py-0.2 rounded-full font-mono text-[10px]">
-                    Sri Lanka Head Office
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-300 font-medium">
-                  45/1/1 Meerigama Road, Pankada junction, Negombo • Tel: +94 70 170 4613 • Currency: LKR
-                </div>
+              <span className="text-lg">🇱🇰</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-bold text-blue-300">Negombo Branch</span>
+                <span className="text-slate-400">·</span>
+                <span className="text-slate-300">45/1/1 Meerigama Road, Negombo · LKR</span>
               </div>
             </div>
 
             <div className="flex items-center space-x-2 shrink-0">
-              <span className="bg-blue-900/70 border border-blue-500/40 px-2.5 py-1 rounded-lg text-[11px] font-mono text-blue-200">
-                {negomboVisas.length} Visas • {negomboTickets.length} Tickets
+              <span className="text-[11px] font-mono text-blue-200 tabular-nums">
+                {negomboVisas.length} Visas · {negomboTickets.length} Tickets
               </span>
               <button
                 onClick={() => setSelectedBranch('All')}
-                className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11px] font-medium transition-colors cursor-pointer"
+                className="px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white rounded-md text-[11px] font-medium transition-colors cursor-pointer"
               >
-                View All
+                All Branches
               </button>
             </div>
           </div>
@@ -771,13 +864,16 @@ export default function App() {
       )}
 
       {/* Main Screen Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-5">
         
         {activeTab === 'dashboard' && (
           <DashboardOverview
             tickets={selectedBranch === 'Dubai' ? dubaiTickets : selectedBranch === 'Negombo' ? negomboTickets : tickets}
             visas={selectedBranch === 'Dubai' ? dubaiVisas : selectedBranch === 'Negombo' ? negomboVisas : visas}
             expenses={selectedBranch === 'Dubai' ? dubaiExpenses : selectedBranch === 'Negombo' ? negomboExpenses : expenses}
+            commissions={commissions}
+            currentUser={currentUserAccount}
+            allUsers={allUserAccounts}
             selectedBranch={selectedBranch}
             onSelectVisaStatusFilter={(st) => setSelectedVisaStatusFilter(st)}
             onSelectTicketStatusFilter={(st) => setSelectedTicketStatusFilter(st)}
@@ -789,6 +885,26 @@ export default function App() {
             }}
             onOpenTicketDetails={(t) => setDetailModalTicket(t)}
             onOpenVisaDetails={(v) => setDetailModalVisa(v)}
+            onAddVisa={() => {
+              setEditingVisa(null);
+              setIsAddVisaOpen(true);
+            }}
+            onAddTicket={() => {
+              setEditingTicket(null);
+              setIsAddTicketOpen(true);
+            }}
+            onOpenAddCommission={(preselectedUid) => {
+              setEditingCommission(null);
+              setPreselectedCommissionUserId(preselectedUid || null);
+              setIsAddCommissionOpen(true);
+            }}
+            onEditCommission={(comm) => {
+              setEditingCommission(comm);
+              setPreselectedCommissionUserId(comm.userId);
+              setIsAddCommissionOpen(true);
+            }}
+            onUpdateCommissionStatus={handleUpdateCommissionStatus}
+            onDeleteCommission={handleDeleteCommission}
           />
         )}
 
@@ -880,6 +996,7 @@ export default function App() {
             onUpdateStatus={handleUpdateTicketStatus}
             onUpdatePaymentStatus={handleUpdateTicketPaymentStatus}
             commentsCountMap={commentsCountMap}
+            companyProfile={companyProfile}
           />
         )}
 
@@ -958,6 +1075,7 @@ export default function App() {
       {detailModalVisa && (
         <VisaDetailModal
           visa={detailModalVisa}
+          allVisas={visas}
           onClose={() => setDetailModalVisa(null)}
           onUpdateVisa={handleUpdateVisa}
           onEditVisa={(v) => {
@@ -1021,6 +1139,9 @@ export default function App() {
           setDetailModalVisa(visa);
         }}
         defaultBranch={selectedBranch === 'Dubai' ? 'Dubai' : 'Negombo'}
+        currentUser={currentUserAccount}
+        allUsers={allUserAccounts}
+        onSaveCommission={handleSaveCommission}
       />
 
       <AddVisaModal
@@ -1047,6 +1168,9 @@ export default function App() {
           setDetailModalTicket(ticket);
         }}
         defaultBranch={selectedBranch === 'Dubai' ? 'Dubai' : 'Negombo'}
+        currentUser={currentUserAccount}
+        allUsers={allUserAccounts}
+        onSaveCommission={handleSaveCommission}
       />
 
       <ConfirmModal
@@ -1077,6 +1201,30 @@ export default function App() {
           currentUser={currentUserAccount}
           users={allUserAccounts}
           invites={allUserInvites}
+          onOpenAddCommissionForUser={(uid) => {
+            setEditingCommission(null);
+            setPreselectedCommissionUserId(uid);
+            setIsAddCommissionOpen(true);
+          }}
+        />
+      )}
+
+      {currentUserAccount && (
+        <AddCommissionModal
+          isOpen={isAddCommissionOpen}
+          onClose={() => {
+            setIsAddCommissionOpen(false);
+            setEditingCommission(null);
+            setPreselectedCommissionUserId(null);
+          }}
+          currentUser={currentUserAccount}
+          users={allUserAccounts}
+          tickets={tickets}
+          visas={visas}
+          preselectedUserId={preselectedCommissionUserId}
+          editingCommission={editingCommission}
+          defaultBranch={selectedBranch === 'Dubai' ? 'Dubai' : 'Negombo'}
+          onSaveCommission={handleSaveCommission}
         />
       )}
 

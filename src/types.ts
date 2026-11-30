@@ -109,6 +109,9 @@ export interface TicketFollowup {
   hideSupplier?: boolean;
   hideRefundable?: boolean;
   branch?: BranchOffice; // 'Dubai' | 'Negombo'
+  salesUserId?: string;
+  salesUserName?: string;
+  salesCommissionAmount?: number;
 }
 
 export type BranchOffice = 'Dubai' | 'Negombo';
@@ -162,7 +165,8 @@ export const DUBAI_SERVICES_CATEGORIES = [
   '30 Days Single Entry',
   '60 Days Single Entry',
   '30 Days Multiple Entry',
-  '60 Days Multiple Entry'
+  '60 Days Multiple Entry',
+  'Sri Lanka Tour'
 ] as const;
 
 export const SRI_LANKA_VISA_CATEGORIES = [
@@ -175,7 +179,8 @@ export const SRI_LANKA_VISA_CATEGORIES = [
   '1 Year Tourist Multiple Entry',
   '1 Year Business Multiple Entry',
   'Transit Visa',
-  'Work / Employment Visa'
+  'Work / Employment Visa',
+  'Sri Lanka Tour'
 ] as const;
 
 export const VISA_CATEGORIES = [
@@ -265,6 +270,9 @@ export interface VisaFollowup {
   costPerPax?: number;
   sellingPerPax?: number;
   branch?: BranchOffice; // 'Dubai' | 'Negombo'
+  salesUserId?: string;
+  salesUserName?: string;
+  salesCommissionAmount?: number;
 }
 
 export interface ActivityComment {
@@ -345,6 +353,9 @@ export interface ExpenseItem {
 export type UserRole = 'Admin' | 'Manager' | 'Staff';
 export type UserAccountStatus = 'Active' | 'Pending' | 'Suspended';
 export type UserBranchAccess = 'All' | 'Dubai' | 'Negombo';
+export type CommissionBasis = 'none' | 'profit_percent' | 'sales_percent' | 'fixed';
+export type CommissionStatus = 'Pending' | 'Approved' | 'Paid';
+export type CommissionSourceType = 'visa' | 'ticket' | 'manual';
 
 export interface UserAccount {
   uid: string;
@@ -357,6 +368,9 @@ export interface UserAccount {
   status: UserAccountStatus;
   photoURL?: string;
   inviteId?: string;
+  commissionBasis?: CommissionBasis;
+  commissionRate?: number;
+  commissionCurrency?: string;
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
@@ -371,6 +385,34 @@ export interface UserInvite {
   role: UserRole;
   branchAccess: UserBranchAccess;
   status: 'Pending' | 'Claimed';
+  commissionBasis?: CommissionBasis;
+  commissionRate?: number;
+  commissionCurrency?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+}
+
+export interface SalesCommission {
+  id: string;
+  userId: string;
+  userEmail?: string;
+  userName: string;
+  branch: BranchOffice;
+  sourceType: CommissionSourceType;
+  sourceId?: string;
+  reference?: string;
+  customer?: string;
+  description: string;
+  saleAmount?: number;
+  profitAmount?: number;
+  commissionBasis?: CommissionBasis;
+  commissionRate?: number;
+  commissionAmount: number;
+  currency: string;
+  status: CommissionStatus;
+  date: string; // YYYY-MM-DD
+  notes?: string;
   createdAt: string;
   updatedAt: string;
   createdBy: string;

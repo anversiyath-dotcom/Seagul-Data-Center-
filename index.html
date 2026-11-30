@@ -3,14 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      window.addEventListener('error', function (e) {
+        if (e && typeof e.filename === 'string' && e.filename.indexOf('chrome-extension://') === 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+    </script>
     <title>Travel Ticket & Visa Followup System</title>
     <meta name="description" content="Complete tracking and workflow system for Air Ticket follow-ups, group bookings, costing & profit, Visa applications, and unified Financial Accounting." />
     <meta property="og:title" content="Travel Ticket & Visa Followup System" />
     <meta property="og:description" content="Complete tracking and workflow system for Air Ticket follow-ups, group bookings, costing & profit, Visa applications, and unified Financial Accounting." />
-    <!-- Google Fonts for Logo & Brand Typography -->
+    <!-- Google Fonts for Brand & Dashboard Typography -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   </head>
   <body>
     <div id="root"></div>

@@ -2,7 +2,7 @@ import React from 'react';
 import { TicketFollowup, CompanyProfile, DEFAULT_COMPANY_PROFILE } from '../types';
 import { 
   Plane, MapPin, Phone, Mail, FileText, Globe, Hotel, Compass, 
-  Sparkles, ShieldCheck
+  Sparkles, ShieldCheck, Users, CreditCard, CheckCircle2, Clock
 } from 'lucide-react';
 import { SeagullLogo } from './SeagullLogo';
 import { TicketQrCode } from './TicketQrCode';
@@ -12,24 +12,125 @@ import {
   calculateFlightDuration, 
   formatFlightTime 
 } from '../utils/airportHelpers';
+import { isPaidPaymentStatus, isPartialPaymentStatus } from '../utils/paymentUtils';
 
 interface TicketLetterheadPrintProps {
   ticket: TicketFollowup;
+  selectedTickets?: TicketFollowup[];
   hideCustomer?: boolean;
   hideSupplier?: boolean;
   hideRefundable?: boolean;
+  printAsGroupInvoice?: boolean;
   companyProfile?: CompanyProfile;
 }
 
 export const TicketLetterheadPrint: React.FC<TicketLetterheadPrintProps> = ({
   ticket,
+  selectedTickets,
   hideCustomer = false,
+  hideRefundable = false,
+  printAsGroupInvoice,
   companyProfile = DEFAULT_COMPANY_PROFILE
 }) => {
-  const primaryTraveler = ticket.travelers?.[0]?.name || 'PASSENGER NAME';
-  const ticketNumbersStr = Array.isArray(ticket.tickets) && ticket.tickets.length > 0 
-    ? ticket.tickets.join(', ') 
-    : (typeof ticket.tickets === 'string' && ticket.tickets ? ticket.tickets : (ticket.travelers?.[0]?.ticketNo || '1769292562435'));
+  const consolidatedTickets = selectedTickets && selectedTickets.length > 0 ? selectedTickets : [ticket];
+  const hasMultiTicketSelection = consolidatedTickets.length > 1;
+  const showInvoiceSection = printAsGroupInvoice !== undefined
+    ? printAsGroupInvoice
+    : Boolean(ticket.isGroupBooking || hasMultiTicketSelection);
+
+  const cur = ticket.currency || 'LKR';
+
+  const unifiedTravelers = React.useMemo(() => {
+    const list: Array<{
+      id: string;
+      name: string;
+      ticketNo: string;
+      passportNo: string;
+      sellingPrice: number;
+      baggage: string;
+      cabin: string;
+      pnr: string;
+    }> = [];
+
+    consolidatedTickets.forEach((tkt, tIdx) => {
+      const tktSell = tkt.sellingPrice !== undefined ? Number(tkt.sellingPrice) : (Number(tkt.totalRefundable) || 0);
+      const tktTravelers = Array.isArray(tkt.travelers) && tkt.travelers.length > 0 ? tkt.travelers : [];
+      const paxInRecord = tktTravelers.length > 0 ? tktTravelers.length : (tkt.groupSize || 1);
+      const tktPerPax = tkt.sellingPerPax !== undefined
+        ? Number(tkt.sellingPerPax)
+        : (paxInRecord > 0 ? tktSell / paxInRecord : tktSell);
+
+      if (tktTravelers.length > 0) {
+        tktTravelers.forEach((trv, idx) => {
+          list.push({
+            id: trv.id || `${tkt.id}-${idx}`,
+            name: trv.name || `PASSENGER ${list.length + 1}`,
+            ticketNo: trv.ticketNo || tkt.tickets?.[idx] || tkt.tickets?.[0] || 'Pending',
+            passportNo: trv.passportNo || '—',
+            sellingPrice: trv.sellingPrice !== undefined ? Number(trv.sellingPrice) : tktPerPax,
+            baggage: tkt.baggageAllowance || '30 KG',
+            cabin: tkt.cabinClass || 'Economy',
+            pnr: tkt.pnr || 'N/A',
+          });
+        });
+      } else {
+        list.push({
+          id: tkt.id || `tkt-${tIdx}`,
+          name: tkt.customer || `PASSENGER (${tkt.pnr || tIdx + 1})`,
+          ticketNo: (Array.isArray(tkt.tickets) && tkt.tickets[0]) || 'Pending',
+          passportNo: '—',
+          sellingPrice: tktSell,
+          baggage: tkt.baggageAllowance || '30 KG',
+          cabin: tkt.cabinClass || 'Economy',
+          pnr: tkt.pnr || 'N/A',
+        });
+      }
+    });
+
+    return list;
+  }, [consolidatedTickets]);
+
+  const paxCount = hasMultiTicketSelection
+    ? unifiedTravelers.length
+    : Math.max(unifiedTravelers.length, ticket.groupSize || 1);
+  const isGroup = Boolean(hasMultiTicketSelection || ticket.isGroupBooking || paxCount > 1);
+
+  const totalSelling = React.useMemo(() => {
+    if (hasMultiTicketSelection) {
+      return consolidatedTickets.reduce((sum, tkt) => {
+        const val = tkt.sellingPrice !== undefined ? Number(tkt.sellingPrice) : (Number(tkt.totalRefundable) || 0);
+        return sum + (isNaN(val) ? 0 : val);
+      }, 0);
+    }
+    return ticket.sellingPrice !== undefined ? Number(ticket.sellingPrice) : (Number(ticket.totalRefundable) || 0);
+  }, [hasMultiTicketSelection, consolidatedTickets, ticket]);
+
+  const perPaxSelling = !hasMultiTicketSelection && ticket.sellingPerPax !== undefined
+    ? Number(ticket.sellingPerPax)
+    : (paxCount > 0 ? totalSelling / paxCount : totalSelling);
+
+  const paidAmount = React.useMemo(() => {
+    return consolidatedTickets.reduce((sum, tkt) => {
+      if (!isPaidPaymentStatus(tkt.paymentStatus)) return sum;
+      const val = tkt.sellingPrice !== undefined ? Number(tkt.sellingPrice) : (Number(tkt.totalRefundable) || 0);
+      return sum + (isNaN(val) ? 0 : val);
+    }, 0);
+  }, [consolidatedTickets]);
+
+  const allPaid = consolidatedTickets.every((t) => isPaidPaymentStatus(t.paymentStatus));
+  const anyPaidOrPartial = consolidatedTickets.some((t) => isPaidPaymentStatus(t.paymentStatus) || isPartialPaymentStatus(t.paymentStatus));
+  const isPaid = allPaid;
+  const isPartial = !allPaid && anyPaidOrPartial;
+
+  const invoiceNo = isGroup
+    ? `INV-GRP-${(ticket.pnr || ticket.id || '0000').slice(-6).toUpperCase()}-${paxCount}PAX`
+    : `INV-TKT-${(ticket.pnr || ticket.id || '0000').slice(-6).toUpperCase()}`;
+  const primaryTraveler = unifiedTravelers[0]?.name || 'PASSENGER NAME';
+  const ticketNumbersStr = hasMultiTicketSelection
+    ? `${consolidatedTickets.length} Bookings (${paxCount} Tickets)`
+    : (Array.isArray(ticket.tickets) && ticket.tickets.length > 0
+      ? ticket.tickets.join(', ')
+      : (typeof ticket.tickets === 'string' && ticket.tickets ? ticket.tickets : (ticket.travelers?.[0]?.ticketNo || '1769292562435')));
 
   const negomboAddress = companyProfile.negomboAddress || '45/1/1 Meerigama Road, Pankada junction , Negombo';
   const negomboPhone = companyProfile.negomboPhone || '+94 70 170 4613';
@@ -65,8 +166,8 @@ export const TicketLetterheadPrint: React.FC<TicketLetterheadPrintProps> = ({
   return (
     <div 
       id="printable-letterhead" 
-      className="bg-white text-slate-900 font-sans p-4 sm:p-6 max-w-4xl mx-auto border border-slate-200 shadow-xl print:shadow-none print:border-none print:p-0 print:m-0 flex flex-col justify-between relative overflow-hidden"
-      style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact', minHeight: '1000px' }}
+      className="bg-white text-slate-900 font-sans p-4 sm:p-6 max-w-4xl mx-auto border border-slate-200 shadow-xl print:shadow-none print:border-none print:p-0 print:m-0 flex flex-col justify-between print:block min-h-[1000px] print:min-h-0 relative overflow-hidden print:overflow-visible"
+      style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
     >
       {/* ================= 1. HEADER ================= */}
       <div>
@@ -119,10 +220,14 @@ export const TicketLetterheadPrint: React.FC<TicketLetterheadPrintProps> = ({
         {/* ================= 2. TITLE ================= */}
         <div className="text-center py-2 mb-2">
           <h1 className="text-xl sm:text-2xl font-black text-[#00ADEF] tracking-[0.12em] uppercase font-sans">
-            CONFIRMED RESERVATION
+            {showInvoiceSection
+              ? (isGroup ? 'GROUP INVOICE & CONFIRMED RESERVATION' : 'FLIGHT INVOICE & CONFIRMED RESERVATION')
+              : 'CONFIRMED RESERVATION'}
           </h1>
           <p className="text-xs font-semibold text-slate-400 tracking-[0.22em] uppercase mt-0.5">
-            PASSENGER FLIGHT INFORMATION
+            {showInvoiceSection
+              ? `${isGroup ? `CONSOLIDATED GROUP (${paxCount} PAX) • ` : ''}INVOICE # ${invoiceNo}`
+              : 'PASSENGER FLIGHT INFORMATION'}
           </p>
         </div>
 
@@ -142,26 +247,35 @@ export const TicketLetterheadPrint: React.FC<TicketLetterheadPrintProps> = ({
 
             <div>
               <span className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider block">
-                {ticket.isGroupBooking ? 'GROUP & PASSENGERS' : 'PASSENGER'}
+                {isGroup ? 'GROUP & PASSENGERS' : 'PASSENGER'}
               </span>
-              {ticket.isGroupBooking && (
+              {isGroup && (
                 <div className="text-xs font-black text-indigo-700 uppercase tracking-wide flex items-center gap-1.5 mb-1">
                   <span>GROUP: {ticket.groupName || 'Tour Group'}</span>
                   <span className="bg-indigo-100 text-indigo-900 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold">
-                    {ticket.groupSize || ticket.travelers?.length || 1} Pax
+                    {paxCount} Pax
                   </span>
                 </div>
               )}
               <span className="text-sm sm:text-base font-black text-slate-900 uppercase tracking-wide block">
                 {primaryTraveler}
               </span>
-              {ticket.travelers && ticket.travelers.length > 1 && (
+              {!showInvoiceSection && ticket.travelers && ticket.travelers.length > 1 && (
                 <div className="mt-1 flex flex-wrap gap-1">
                   {ticket.travelers.slice(1).map((t, idx) => (
                     <span key={idx} className="text-[10px] font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
                       {t.name}
                     </span>
                   ))}
+                </div>
+              )}
+              {!hideCustomer && ticket.customer && (
+                <div className="mt-1.5 text-[11px] text-slate-600">
+                  <span className="font-bold text-slate-400 uppercase text-[9.5px] mr-1">Bill To:</span>
+                  <span className="font-extrabold text-slate-800">{ticket.customer}</span>
+                  <span className="ml-1 text-[9.5px] text-slate-500 uppercase">
+                    ({ticket.customerType === 'Agency' ? 'Agency' : 'Direct'})
+                  </span>
                 </div>
               )}
             </div>
@@ -174,11 +288,11 @@ export const TicketLetterheadPrint: React.FC<TicketLetterheadPrintProps> = ({
               <span className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider block">
                 TICKET NO
               </span>
-              <span className="text-sm font-bold text-slate-800 font-mono block">
+              <span className="text-sm font-bold text-slate-800 font-mono block max-w-[260px] break-all">
                 {ticketNumbersStr}
               </span>
               <span className="text-[10.5px] font-medium text-slate-600 block mt-0.5">
-                Issued: {issuedDate} | IATA: 07303074
+                Issued: {issuedDate} | {ticket.branch === 'Dubai' ? 'Dubai Office' : 'Negombo Office'} | IATA: 07303074
               </span>
             </div>
           </div>
@@ -337,6 +451,162 @@ export const TicketLetterheadPrint: React.FC<TicketLetterheadPrintProps> = ({
           )}
 
         </div>
+
+        {/* ================= 4B. GROUP PASSENGERS & INVOICE BILLING (IF ENABLED) ================= */}
+        {showInvoiceSection && (
+          <div className="space-y-3 mb-4">
+            {/* Passenger Roster & Fare Table */}
+            {unifiedTravelers.length > 0 && (
+              <div className="rounded-xl border border-slate-200 overflow-x-auto print:overflow-visible">
+                {isGroup && (
+                  <div className="bg-emerald-900 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-black uppercase tracking-wide flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                      <span>Verified Group Billing: {unifiedTravelers.length} of {paxCount} Passengers Included in One Bill</span>
+                    </span>
+                    {!hideRefundable && (
+                      <span className="font-mono font-black text-emerald-200">
+                        Total: {cur} {totalSelling.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="bg-slate-900 text-white px-4 py-2 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2 font-black uppercase tracking-wider">
+                    <Users className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>
+                      {isGroup ? `Group Passenger & Fare Manifest (${unifiedTravelers.length} Pax)` : 'Passenger & Fare Invoice Breakdown'}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-cyan-300 font-bold">
+                    Invoice: {invoiceNo}
+                  </span>
+                </div>
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-600 border-b border-slate-200 text-[10px] uppercase font-bold">
+                      <th className="py-2 px-3">#</th>
+                      <th className="py-2 px-3">Passenger Name</th>
+                      <th className="py-2 px-3 font-mono">Ticket Number</th>
+                      <th className="py-2 px-3 font-mono">Passport No</th>
+                      <th className="py-2 px-3">Baggage / Cabin</th>
+                      {!hideRefundable && (
+                        <th className="py-2 px-3 text-right font-mono">Selling Price</th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-800">
+                    {unifiedTravelers.map((trv, idx) => (
+                      <tr key={`${trv.id}-${idx}`} className={idx === 0 ? 'bg-blue-50/40' : ''}>
+                        <td className="py-2 px-3 font-bold text-slate-600">{idx + 1}</td>
+                        <td className="py-2 px-3 font-bold uppercase">
+                          <div>{trv.name}</div>
+                          {hasMultiTicketSelection && (
+                            <div className="text-[9.5px] font-mono text-slate-500 font-normal">PNR: {trv.pnr}</div>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-blue-800 font-semibold">{trv.ticketNo}</td>
+                        <td className="py-2 px-3 font-mono text-slate-600">{trv.passportNo}</td>
+                        <td className="py-2 px-3 text-[11px] text-slate-600">
+                          {trv.baggage} • {trv.cabin}
+                        </td>
+                        {!hideRefundable && (
+                          <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                            {cur} {trv.sellingPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                  {!hideRefundable && (
+                    <tfoot>
+                      <tr className="bg-slate-900 text-white font-black text-xs">
+                        <td colSpan={5} className="py-2.5 px-3 text-right uppercase tracking-wider">
+                          {isGroup
+                            ? `Total Amount for All ${paxCount} People (${unifiedTravelers.length} Passengers):`
+                            : 'Total Selling Price:'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-sm text-cyan-300 whitespace-nowrap">
+                          {cur} {totalSelling.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+            )}
+
+            {/* Billing Summary Grid */}
+            {!hideRefundable && (
+              <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/60 print-avoid-break">
+                <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-slate-200">
+                  <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-slate-800">
+                    <CreditCard className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Invoice Billing &amp; Settlement Summary</span>
+                  </div>
+                  {!hideCustomer && ticket.customer && (
+                    <span className="text-[11px] font-bold text-slate-700">
+                      Bill To: {ticket.customer}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="border-2 border-blue-200 rounded-lg p-2.5 bg-blue-50/40">
+                    <span className="text-[10px] uppercase font-extrabold text-blue-800 block">
+                      {isGroup ? `Total Group Selling Price (${paxCount} Pax)` : 'Total Selling Price'}
+                    </span>
+                    <div className="text-lg font-black text-slate-900 font-mono">
+                      {cur} {totalSelling.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    </div>
+                    {isGroup && perPaxSelling > 0 && (
+                      <span className="text-[10px] text-slate-600 font-mono">
+                        {cur} {perPaxSelling.toLocaleString('en-US', { minimumFractionDigits: 2 })} / pax × {paxCount}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="border border-slate-200 rounded-lg p-2.5 bg-white">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 block">Payment Status</span>
+                    <div className="mt-1">
+                      <span className={`px-2.5 py-0.5 rounded-md text-xs font-black uppercase inline-flex items-center gap-1 ${
+                        isPaid
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                          : isPartial
+                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                          : 'bg-red-100 text-red-800 border border-red-300'
+                      }`}>
+                        {isPaid ? <CheckCircle2 className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                        <span>{isPaid ? 'Paid' : isPartial ? 'Partially Paid' : 'Pending'}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-lg p-2.5 bg-white">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 block">Balance Due</span>
+                    <div className="text-lg font-black text-slate-900 font-mono">
+                      {cur} {Math.max(0, totalSelling - paidAmount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    </div>
+                    <span className="text-[10px] text-slate-500">
+                      {isPaid ? 'Settled in Full' : 'Payable as agreed'}
+                    </span>
+                  </div>
+                </div>
+
+                {(ticket.specialRequests || ticket.comment) && (
+                  <div className="mt-2 pt-2 border-t border-slate-200 text-[10.5px] text-slate-600">
+                    {ticket.specialRequests && (
+                      <div><strong>Special Requests:</strong> {ticket.specialRequests}</div>
+                    )}
+                    {ticket.comment && (
+                      <div><strong>Booking Notes:</strong> {ticket.comment}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ================= 5. DISCLAIMER NOTE ================= */}
         <div className="my-3 text-[10px] sm:text-[10.5px] text-slate-500 leading-relaxed font-normal">

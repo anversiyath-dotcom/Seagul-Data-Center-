@@ -5,16 +5,19 @@ import {
   AlertCircle, Paperclip, Download, Eye, ExternalLink, Edit3, Trash2,
   Printer, ShieldCheck, Tag, RefreshCw, MessageSquare, ChevronRight,
   Send, Sparkles, Building2, CreditCard, Hash, Copy, Check, DollarSign,
-  Wallet, TrendingUp, Coins, Percent, Camera, Upload
+  Wallet, TrendingUp, Coins, Percent, Camera, Upload, ScanLine
 } from 'lucide-react';
 import { getVisaStatusBadgeClass, computeValidityText } from '../utils/helpers';
 import { normalizeToFullDate } from '../utils/imageUrlHelpers';
 import { getNationalityFlag } from '../data/nationalities';
 import { IcpTrackerModal } from './IcpTrackerModal';
 import { VisaRecordingReceiptPrint } from './VisaRecordingReceiptPrint';
+import { PrintPreviewDiagnosticModal } from './PrintPreviewDiagnosticModal';
+import { printElementById, downloadVisaGroupPdf } from '../utils/printHelper';
 
 interface VisaDetailModalProps {
   visa: VisaFollowup | null;
+  allVisas?: VisaFollowup[];
   onClose: () => void;
   onUpdateVisa: (updated: VisaFollowup) => void;
   onEditVisa?: (visa: VisaFollowup) => void;
@@ -35,6 +38,7 @@ interface VisaDetailModalProps {
 
 export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
   visa,
+  allVisas = [],
   onClose,
   onUpdateVisa,
   onEditVisa,
@@ -46,6 +50,8 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
   companyProfile
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'documents' | 'comments' | 'summary' | 'receipt'>('overview');
+  const [printAsGroup, setPrintAsGroup] = useState<boolean>(true);
+  const [isDiagnosticPreviewOpen, setIsDiagnosticPreviewOpen] = useState<boolean>(false);
   const [isIcpModalOpen, setIsIcpModalOpen] = useState(false);
   const [newCommentText, setNewCommentText] = useState('');
   const [commentAuthor, setCommentAuthor] = useState('Staff');
@@ -54,6 +60,16 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   if (!visa) return null;
+
+  const groupSiblingsCount = visa.groupId
+    ? allVisas.filter((item) => item.groupId === visa.groupId).length
+    : 0;
+  const groupMemberCount = Math.max(
+    groupSiblingsCount,
+    visa.groupSize || 0,
+    Array.isArray(visa.groupMembers) ? visa.groupMembers.length : 0
+  );
+  const isGroupVisa = Boolean(visa.isGroup || visa.groupId || groupMemberCount > 1);
 
   const validity = computeValidityText(visa.expiryDate || visa.passportExpiry);
 
@@ -106,60 +122,26 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
   );
 
   const handlePrint = () => {
-    window.print();
-  };
-
-  const handleOpenPrintWindow = () => {
-    const receiptEl = document.getElementById('printable-visa-receipt');
-    if (!receiptEl) {
-      window.print();
+    const title = isGroupVisa && printAsGroup
+      ? `SeagullGlobal-Group-Invoice-${groupMemberCount}Pax`
+      : `SeagullGlobal-Visa-${visa.passportNo || 'Receipt'}`;
+    if (activeTab !== 'receipt' && activeTab !== 'summary') {
+      setActiveTab('receipt');
+      setTimeout(() => {
+        printElementById('printable-visa-receipt', title);
+      }, 120);
       return;
     }
+    printElementById('printable-visa-receipt', title);
+  };
 
-    const printWin = window.open('', '_blank', 'width=950,height=1100');
-    if (printWin) {
-      const cleanHtml = receiptEl.outerHTML.replace(/\bhidden\b/g, '').replace(/\bprint:block\b/g, '');
-
-      printWin.document.write(`
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <meta charset="utf-8" />
-            <title>SEAGULL GLOBAL - Visa Receipt ${visa.passportNo || ''}</title>
-            <script src="https://cdn.tailwindcss.com"></script>
-            <style>
-              @media print {
-                @page { size: A4 portrait; margin: 6mm 8mm 6mm 8mm; }
-                html, body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; margin: 0 !important; padding: 0 !important; }
-                .no-print { display: none !important; }
-                #printable-visa-receipt { page-break-inside: avoid !important; break-inside: avoid !important; box-shadow: none !important; border: none !important; }
-              }
-              body { 
-                font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; 
-                background: #f1f5f9; 
-                padding: 10px; 
-                margin: 0; 
-                display: flex; 
-                justify-content: center; 
-              }
-            </style>
-          </head>
-          <body>
-            <div style="width: 100%; max-width: 880px;">
-              ${cleanHtml}
-            </div>
-            <script>
-              setTimeout(() => {
-                window.print();
-              }, 700);
-            </script>
-          </body>
-        </html>
-      `);
-      printWin.document.close();
-    } else {
-      window.print();
-    }
+  const handleDownloadPdf = () => {
+    downloadVisaGroupPdf({
+      visa,
+      allVisas,
+      printAsGroup,
+      companyProfile,
+    });
   };
 
   const purchasing = visa.purchasingPrice || 0;
@@ -167,6 +149,31 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
   const profit = selling - purchasing;
   const curr = visa.currency || 'AED';
   const marginPct = purchasing > 0 ? ((profit / purchasing) * 100).toFixed(1) : (selling > 0 ? '100' : '0');
+
+  const groupSiblingsList = visa.groupId
+    ? allVisas.filter((item) => item.groupId === visa.groupId)
+    : [];
+  const groupTotalSelling = isGroupVisa
+    ? (groupSiblingsList.length > 1
+        ? groupSiblingsList.reduce(
+            (sum, s) => sum + (typeof s.sellingPrice === 'number' ? s.sellingPrice : (s.sellingPerPax ?? selling)),
+            0
+          )
+        : (typeof visa.sellingPerPax === 'number' && (visa.pricingMode === 'per_pax' || selling === visa.sellingPerPax)
+            ? visa.sellingPerPax * Math.max(groupMemberCount, 1)
+            : selling))
+    : selling;
+  const groupTotalCost = isGroupVisa
+    ? (groupSiblingsList.length > 1
+        ? groupSiblingsList.reduce(
+            (sum, s) => sum + (typeof s.purchasingPrice === 'number' ? s.purchasingPrice : (s.costPerPax ?? purchasing)),
+            0
+          )
+        : (typeof visa.costPerPax === 'number' && (visa.pricingMode === 'per_pax' || purchasing === visa.costPerPax)
+            ? visa.costPerPax * Math.max(groupMemberCount, 1)
+            : purchasing))
+    : purchasing;
+  const groupTotalProfit = groupTotalSelling - groupTotalCost;
 
   const handlePaymentStatusChange = (newPayStatus: VisaPaymentStatus) => {
     if (onUpdatePaymentStatus) {
@@ -178,22 +185,27 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fadeIn">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
+      <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] print:max-h-none flex flex-col overflow-hidden print:overflow-visible border border-slate-200 print:border-0 print:shadow-none">
         
         {/* Modal Top Header */}
-        <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between shrink-0 border-b border-slate-800">
+        <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between shrink-0 border-b border-slate-800 print:hidden">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-blue-600/30 border border-blue-400/40 flex items-center justify-center text-blue-400 font-bold text-lg">
               {visa.lastName ? visa.lastName.charAt(0).toUpperCase() : 'V'}
             </div>
             <div>
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
                   {`${visa.lastName || ''} ${visa.firstName || ''}`.trim() || 'Visa Record'}
                 </h2>
                 <span className="bg-blue-500/20 text-blue-300 text-[11px] font-mono px-2 py-0.5 rounded border border-blue-400/30">
                   {visa.passportNo}
                 </span>
+                {isGroupVisa && (
+                  <span className="bg-purple-500/25 text-purple-200 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border border-purple-400/40">
+                    Group Application • {groupMemberCount} Pax
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400 flex items-center gap-1.5 mt-0.5">
                 <span>{visa.destinationCountry || 'United Arab Emirates (UAE)'}</span>
@@ -230,7 +242,7 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
         </div>
 
         {/* Status & Quick Action Banner */}
-        <div className="bg-slate-50 border-b border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="bg-slate-50 border-b border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0 print:hidden">
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Status Selector */}
             <div className="flex items-center space-x-1.5">
@@ -324,18 +336,21 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
             </button>
 
             <button
-              onClick={() => setActiveTab('receipt')}
+              onClick={() => {
+                if (isGroupVisa) setPrintAsGroup(true);
+                setActiveTab('receipt');
+              }}
               className="inline-flex items-center space-x-1 px-3 py-1 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-colors cursor-pointer"
-              title="View and print customer recording receipt"
+              title={isGroupVisa ? 'View & print consolidated Group Invoice with Total Selling Price' : 'View and print customer recording receipt'}
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Customer Receipt</span>
+              <span>{isGroupVisa ? 'Group Invoice' : 'Customer Receipt'}</span>
             </button>
           </div>
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-slate-200 bg-white px-5 shrink-0">
+        <div className="flex border-b border-slate-200 bg-white px-5 shrink-0 print:hidden">
           <button
             onClick={() => setActiveTab('overview')}
             className={`py-3 px-4 text-xs font-extrabold border-b-2 transition-all flex items-center space-x-1.5 cursor-pointer ${
@@ -389,24 +404,15 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
             }`}
           >
             <Printer className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Customer Receipt</span>
+            <span>{isGroupVisa ? 'Group Invoice' : 'Customer Receipt'}</span>
             <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-1.5 py-0.2 rounded">
               Print
             </span>
           </button>
         </div>
 
-        {/* HIDDEN PRINT CONTAINER (ALWAYS RENDERED FOR WINDOW.PRINT) */}
-        <div className="hidden print:block">
-          <VisaRecordingReceiptPrint 
-            visa={visa} 
-            companyProfile={companyProfile}
-            onUpdateVisa={onUpdateVisa} 
-          />
-        </div>
-
         {/* Tab Body Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-6">
+        <div className="flex-1 overflow-y-auto print:overflow-visible p-5 print:p-0 space-y-6">
 
           {/* OVERVIEW TAB */}
           {activeTab === 'overview' && (
@@ -575,6 +581,53 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
                     Payment: {visa.paymentStatus || 'Pending'}
                   </span>
                 </div>
+
+                {isGroupVisa && (
+                  <div className="bg-purple-50 border border-purple-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-purple-800 block">
+                        Group Invoice Total ({groupMemberCount} Applicants)
+                      </span>
+                      <div className="text-lg font-black font-mono text-purple-950">
+                        Total Selling: {curr} {groupTotalSelling.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                      <span className="text-[11px] font-mono text-purple-700">
+                        Cost: {curr} {groupTotalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} • Group Net Profit: {curr} {groupTotalProfit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrintAsGroup(true);
+                          setActiveTab('receipt');
+                          setTimeout(() => {
+                            printElementById('printable-visa-receipt', `SeagullGlobal-Group-Invoice-${groupMemberCount}Pax`);
+                          }, 120);
+                        }}
+                        className="px-3.5 py-2 bg-purple-700 hover:bg-purple-800 text-white font-extrabold text-xs rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Print Group Invoice ({groupMemberCount} Pax)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadVisaGroupPdf({
+                            visa,
+                            allVisas,
+                            printAsGroup: true,
+                            companyProfile,
+                          });
+                        }}
+                        className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Save PDF</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
                   <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs">
@@ -964,47 +1017,116 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
           {(activeTab === 'receipt' || activeTab === 'summary') && (
             <div className="space-y-4">
               <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs font-medium">
-                <div className="flex items-center space-x-2">
-                  <Printer className="w-4 h-4 text-emerald-700 shrink-0" />
-                  <span>
-                    <strong>Official Customer Recording Receipt:</strong> Formatted on <strong>Seagull Global</strong> letterhead with verified QR code, applicant data, ICP tracking, and customer billing record.
-                  </span>
+                <div className="space-y-1.5">
+                  <div className="flex items-center space-x-2">
+                    <Printer className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>
+                      <strong>{isGroupVisa && printAsGroup ? `Consolidated Group Application (${groupMemberCount} Applicants):` : 'Official Customer Recording Receipt:'}</strong> Formatted on <strong>Seagull Global</strong> letterhead with verified QR code, applicant manifest, and billing summary.
+                    </span>
+                  </div>
+                  {isGroupVisa && (
+                    <div className="inline-flex items-center gap-1 bg-white border border-emerald-300 rounded-lg p-1">
+                      <button
+                        type="button"
+                        onClick={() => setPrintAsGroup(true)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                          printAsGroup
+                            ? 'bg-purple-700 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Group Invoice ({groupMemberCount} Applicants)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintAsGroup(false)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                          !printAsGroup
+                            ? 'bg-slate-800 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Individual Copy Only
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsDiagnosticPreviewOpen(true)}
+                    className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    title="Open isolated Diagnostic Print-Preview mode to verify layout and structure before printing"
+                  >
+                    <ScanLine className="w-3.5 h-3.5 text-blue-300" />
+                    <span>Diagnostic Preview</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handlePrint}
                     className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Print Receipt</span>
+                    <span>{isGroupVisa && printAsGroup ? 'Print Group Invoice' : 'Print Receipt'}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={handleOpenPrintWindow}
+                    onClick={handleDownloadPdf}
                     className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    title="Download multi-page PDF invoice directly"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Open Print Tab</span>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download PDF</span>
                   </button>
                 </div>
               </div>
 
-              {/* Receipt Visual Preview on Screen */}
-              <div className="bg-slate-200 p-3 sm:p-6 rounded-2xl overflow-x-auto shadow-inner flex justify-center">
-                <VisaRecordingReceiptPrint 
-                  visa={visa} 
-                  companyProfile={companyProfile}
-                  onUpdateVisa={onUpdateVisa} 
-                />
-              </div>
+              {/* Receipt Preview & Print Target */}
+              {isDiagnosticPreviewOpen ? (
+                <PrintPreviewDiagnosticModal
+                  isOpen={isDiagnosticPreviewOpen}
+                  onClose={() => setIsDiagnosticPreviewOpen(false)}
+                  documentType="visa"
+                  targetElementId="printable-visa-receipt"
+                  title={
+                    isGroupVisa && printAsGroup
+                      ? `Consolidated Group Invoice (${groupMemberCount} Applicants)`
+                      : 'Official Visa Recording Receipt'
+                  }
+                  subtitle={`${visa.lastName || ''} ${visa.firstName || ''} · Passport: ${visa.passportNo || 'N/A'}`}
+                  isGroupMode={isGroupVisa ? printAsGroup : undefined}
+                  groupModeLabel={`Group Invoice (${groupMemberCount} Pax)`}
+                  singleModeLabel="Individual Copy Only"
+                  onToggleGroupMode={isGroupVisa ? setPrintAsGroup : undefined}
+                  onPrint={handlePrint}
+                  onDownloadPdf={handleDownloadPdf}
+                >
+                  <VisaRecordingReceiptPrint
+                    visa={visa}
+                    allVisas={allVisas}
+                    printAsGroup={printAsGroup}
+                    companyProfile={companyProfile}
+                    onUpdateVisa={onUpdateVisa}
+                  />
+                </PrintPreviewDiagnosticModal>
+              ) : (
+                <div className="bg-slate-200 print:bg-white p-3 sm:p-6 print:p-0 rounded-2xl overflow-x-auto print:overflow-visible shadow-inner flex print:block justify-center">
+                  <VisaRecordingReceiptPrint 
+                    visa={visa} 
+                    allVisas={allVisas}
+                    printAsGroup={printAsGroup}
+                    companyProfile={companyProfile}
+                    onUpdateVisa={onUpdateVisa} 
+                  />
+                </div>
+              )}
             </div>
           )}
 
         </div>
 
         {/* Modal Bottom Footer */}
-        <div className="bg-slate-50 px-5 py-3 border-t border-slate-200 flex items-center justify-between shrink-0">
+        <div className="bg-slate-50 px-5 py-3 border-t border-slate-200 flex items-center justify-between shrink-0 print:hidden">
           <div className="text-[11px] text-slate-500">
             Passport: <strong className="text-slate-800">{visa.passportNo}</strong> • Validity: <strong className="text-blue-700">{validity.mainText}{validity.fullDate && validity.fullDate !== 'N/A' ? ` (${validity.fullDate})` : ''}</strong>
           </div>

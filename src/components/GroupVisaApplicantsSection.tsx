@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { GroupApplicantItem } from './BulkPasteVisaModal';
-import { Users, Plus, Trash2, ClipboardList, ScanLine, DollarSign, Wallet, Percent, TrendingUp, Check, AlertCircle } from 'lucide-react';
-import { parsePassportMRZ } from '../utils/imageUrlHelpers';
+import { Users, Plus, Trash2, ClipboardList, ScanLine, DollarSign, Wallet, Percent, TrendingUp, Check, AlertCircle, Sparkles, Loader2 } from 'lucide-react';
+import { parsePassportMRZ, readAndOptimizeDocumentFile, safeParseJsonResponse } from '../utils/imageUrlHelpers';
 import { VisaPaymentStatus } from '../types';
 import { NationalitySelect } from './NationalitySelect';
 
@@ -55,6 +55,49 @@ export const GroupVisaApplicantsSection: React.FC<GroupVisaApplicantsSectionProp
 }) => {
   const [activeMrzId, setActiveMrzId] = useState<string | null>(null);
   const [mrzInputText, setMrzInputText] = useState<string>('');
+  const [scanningApplicantId, setScanningApplicantId] = useState<string | null>(null);
+  const [applicantScanError, setApplicantScanError] = useState<{ id: string; message: string } | null>(null);
+
+  const handleScanApplicantPassport = async (applicantId: string, file: File) => {
+    if (!file) return;
+    setScanningApplicantId(applicantId);
+    setApplicantScanError(null);
+    try {
+      const { dataUrl, mimeType } = await readAndOptimizeDocumentFile(file);
+      onUpdateApplicant(applicantId, 'passportAttachment', dataUrl);
+      onUpdateApplicant(applicantId, 'passportFileName', file.name);
+
+      const response = await fetch('/api/parse-passport', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl, mimeType }),
+      });
+      const result = await safeParseJsonResponse(response);
+      if (response.ok && result.success && result.data) {
+        const d = result.data;
+        if (d.lastName) onUpdateApplicant(applicantId, 'lastName', String(d.lastName).toUpperCase());
+        if (d.firstName) onUpdateApplicant(applicantId, 'firstName', String(d.firstName).toUpperCase());
+        if (d.passportNo) onUpdateApplicant(applicantId, 'passportNo', String(d.passportNo).toUpperCase());
+        if (d.passportExpiry) onUpdateApplicant(applicantId, 'passportExpiry', d.passportExpiry);
+        if (d.nationality) onUpdateApplicant(applicantId, 'nationality', String(d.nationality).toUpperCase());
+        if (d.dateOfBirth) onUpdateApplicant(applicantId, 'dob', d.dateOfBirth);
+        if (d.unifiedNumber) onUpdateApplicant(applicantId, 'unifiedNumber', d.unifiedNumber);
+        if (d.icpFileNo) onUpdateApplicant(applicantId, 'icpFileNo', d.icpFileNo);
+      } else {
+        setApplicantScanError({
+          id: applicantId,
+          message: result.error || 'Passport attached, but auto-extract could not read all fields.',
+        });
+      }
+    } catch (err: any) {
+      setApplicantScanError({
+        id: applicantId,
+        message: err?.message || 'Failed to scan passport file.',
+      });
+    } finally {
+      setScanningApplicantId(null);
+    }
+  };
 
   const paxCount = Math.max(groupApplicants.length, 1);
 
@@ -346,6 +389,29 @@ export const GroupVisaApplicantsSection: React.FC<GroupVisaApplicantsSectionProp
                   </div>
 
                   <div className="flex items-center space-x-2">
+                    <label
+                      className="px-2 py-0.5 text-[11px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded flex items-center space-x-1 cursor-pointer"
+                      title="Upload Passport JPG/PNG/PDF to auto-extract this applicant's details"
+                    >
+                      {scanningApplicantId === app.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-purple-700" />
+                      ) : (
+                        <Sparkles className="w-3 h-3 text-purple-700" />
+                      )}
+                      <span>{scanningApplicantId === app.id ? 'Extracting...' : 'AI Scan Passport'}</span>
+                      <input
+                        type="file"
+                        accept="image/*,.pdf"
+                        className="hidden"
+                        disabled={scanningApplicantId === app.id}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleScanApplicantPassport(app.id, f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+
                     <button
                       type="button"
                       onClick={() => {
@@ -375,6 +441,13 @@ export const GroupVisaApplicantsSection: React.FC<GroupVisaApplicantsSectionProp
                     )}
                   </div>
                 </div>
+
+                {applicantScanError?.id === app.id && (
+                  <div className="mb-2.5 p-2 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800 flex items-center space-x-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>{applicantScanError.message}</span>
+                  </div>
+                )}
 
                 {/* Inline MRZ Box (Collapsible) */}
                 {isMrzOpen && (

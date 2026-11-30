@@ -260,8 +260,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <div className="bg-red-50 border-l-4 border-red-500 p-3.5 rounded-r-lg space-y-2 text-xs text-red-800">
               <div className="flex items-start space-x-2.5">
                 <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold">Authentication Notice:</span> {visibleError}
+                <div className="space-y-1">
+                  <div>
+                    <span className="font-bold">Authentication Notice:</span> {visibleError}
+                  </div>
+                  {visibleError.toLowerCase().includes('quota') && (
+                    <div>
+                      <a
+                        href="https://console.firebase.google.com/project/eternal-mark-404716/firestore/databases/ai-studio-travelticketvisa-5ba60ab9-0e51-4e0c-bef2-282568d52a0f/data?openUpgradeDialog=true"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block font-bold underline text-red-700 hover:text-red-900"
+                      >
+                        Open Firebase Database Upgrade Dialog →
+                      </a>
+                    </div>
+                  )}
                 </div>
               </div>
               {signedInEmail && (

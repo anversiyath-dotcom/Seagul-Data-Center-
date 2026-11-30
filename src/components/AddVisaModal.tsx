@@ -2,15 +2,23 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { 
   VisaFollowup, VisaStatus, CustomerType, VisaPaymentStatus, VISA_CATEGORIES, 
   VisaGroupMember, BranchOffice, BRANCH_CONFIG, getCategoriesForBranch, 
-  DUBAI_SERVICES_CATEGORIES, SRI_LANKA_VISA_CATEGORIES, TicketFollowup 
+  DUBAI_SERVICES_CATEGORIES, SRI_LANKA_VISA_CATEGORIES, TicketFollowup,
+  UserAccount, SalesCommission
 } from '../types';
 import { X, FileText, Upload, Sparkles, Loader2, CheckCircle2, AlertCircle, Trash2, Eye, Calendar, Building2, User, AlertTriangle, ExternalLink, DollarSign, Wallet, Check, Clock, TrendingUp, Tag, Percent, Link, ScanLine, Globe, Users, Plus, ClipboardList, Camera, MapPin, Plane, ArrowRight } from 'lucide-react';
 import { calculateVisaExpiryDate, getVisaDurationDays, normalizeToFullDate } from '../utils/helpers';
-import { normalizeGitHubUrl, isValidUrl, parsePassportMRZ } from '../utils/imageUrlHelpers';
+import {
+  normalizeGitHubUrl,
+  isValidUrl,
+  parsePassportMRZ,
+  readAndOptimizeDocumentFile,
+  safeParseJsonResponse,
+} from '../utils/imageUrlHelpers';
 import { GroupVisaApplicantsSection } from './GroupVisaApplicantsSection';
 import { BulkPasteVisaModal, GroupApplicantItem } from './BulkPasteVisaModal';
 import { NationalitySelect } from './NationalitySelect';
 import { lookupExistingPassengerRecords } from '../utils/passengerTrackerHelpers';
+import { calculateCommissionAmount } from '../lib/firestoreService';
 
 interface AddVisaModalProps {
   isOpen: boolean;
@@ -25,6 +33,9 @@ interface AddVisaModalProps {
   onOpenExistingVisa?: (visa: VisaFollowup) => void;
   onOpenExistingTicket?: (ticket: TicketFollowup) => void;
   defaultBranch?: BranchOffice;
+  currentUser?: UserAccount | null;
+  allUsers?: UserAccount[];
+  onSaveCommission?: (commission: SalesCommission, options?: { preserveStatusIfExists?: boolean }) => void;
 }
 
 export const AddVisaModal: React.FC<AddVisaModalProps> = ({
@@ -40,6 +51,9 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
   onOpenExistingVisa,
   onOpenExistingTicket,
   defaultBranch = 'Negombo',
+  currentUser,
+  allUsers = [],
+  onSaveCommission,
 }) => {
   const [branch, setBranch] = useState<BranchOffice>(editingVisa?.branch || defaultBranch || 'Negombo');
   const [lastName, setLastName] = useState(editingVisa?.lastName || '');
@@ -73,6 +87,20 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
     editingVisa?.paymentStatus || 'Pending'
   );
   const [currency, setCurrency] = useState<string>(editingVisa?.currency || 'AED');
+
+  // Salesperson & Commission attribution state
+  const [salesUserId, setSalesUserId] = useState<string>(editingVisa?.salesUserId || '');
+  const [salesCommissionInput, setSalesCommissionInput] = useState<string>(
+    editingVisa?.salesCommissionAmount !== undefined ? String(editingVisa.salesCommissionAmount) : ''
+  );
+
+  const assignableUsers = useMemo(() => {
+    const active = allUsers.filter((u) => u.status === 'Active');
+    if (currentUser && !active.some((u) => u.uid === currentUser.uid)) {
+      return [currentUser, ...active];
+    }
+    return active.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }, [allUsers, currentUser]);
 
   const [overrideDuplicate, setOverrideDuplicate] = useState(false);
   const [showDuplicateError, setShowDuplicateError] = useState(false);
@@ -305,6 +333,10 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         setOverrideDuplicate(false);
         setShowDuplicateError(false);
         setScanStatus(null);
+        setSalesUserId(editingVisa.salesUserId || '');
+        setSalesCommissionInput(
+          editingVisa.salesCommissionAmount !== undefined ? String(editingVisa.salesCommissionAmount) : ''
+        );
 
         // Group Fields
         setIsGroup(editingVisa.isGroup || false);
@@ -388,6 +420,8 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         setOverrideDuplicate(false);
         setShowDuplicateError(false);
         setScanStatus(null);
+        setSalesUserId('');
+        setSalesCommissionInput('');
 
         // Group Fields Reset
         setIsGroup(false);
@@ -425,6 +459,9 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
 
   const handleCategoryChange = (newCategory: string) => {
     setVisaCategory(newCategory);
+    if (newCategory === 'Sri Lanka Tour') {
+      setDestinationCountry('Sri Lanka');
+    }
     if (entryDate && entryDate !== 'N/A') {
       const calculatedExpiry = calculateVisaExpiryDate(entryDate, newCategory);
       if (calculatedExpiry) {
@@ -463,6 +500,32 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
     }
   };
 
+  const mapDestinationCountry = (rawDest?: string): string => {
+    if (!rawDest) return '';
+    const upper = rawDest.toUpperCase();
+    if (upper.includes('UAE') || upper.includes('EMIRATES') || upper.includes('DUBAI') || upper.includes('ABU DHABI')) {
+      return 'United Arab Emirates (UAE)';
+    }
+    if (upper.includes('SAUDI') || upper.includes('KSA')) return 'Saudi Arabia';
+    if (upper.includes('SRI LANKA')) return 'Sri Lanka';
+    if (upper.includes('QATAR')) return 'Qatar';
+    if (upper.includes('OMAN')) return 'Oman';
+    if (upper.includes('KUWAIT')) return 'Kuwait';
+    if (upper.includes('BAHRAIN')) return 'Bahrain';
+    if (upper.includes('MALAYSIA')) return 'Malaysia';
+    if (upper.includes('SINGAPORE')) return 'Singapore';
+    if (upper.includes('INDONESIA')) return 'Indonesia';
+    if (upper.includes('THAILAND')) return 'Thailand';
+    if (upper.includes('TURKEY') || upper.includes('TURKIYE')) return 'Turkey';
+    if (upper.includes('UK') || upper.includes('UNITED KINGDOM') || upper.includes('BRITAIN')) return 'United Kingdom (UK)';
+    if (upper.includes('USA') || upper.includes('UNITED STATES')) return 'United States (USA)';
+    if (upper.includes('CANADA')) return 'Canada';
+    if (upper.includes('AUSTRALIA')) return 'Australia';
+    if (upper.includes('INDIA')) return 'India';
+    if (upper.includes('SCHENGEN') || upper.includes('EUROPE')) return 'Schengen / Europe';
+    return '';
+  };
+
   const applyExtractedData = async (extracted: any) => {
     const {
       lastName: extractedLast,
@@ -470,20 +533,22 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
       passportNo: extractedPass,
       passportExpiry: extractedExp,
       nationality: extractedNat,
+      destinationCountry: extractedDest,
       dateOfBirth: extractedDob,
       unifiedNumber: extractedUid,
       icpFileNo: extractedFileNo,
       entryDate: extractedEntry,
       expiryDate: extractedExpiry,
       visaCategory: extractedCat,
-      status: extractedStatus
+      status: extractedStatus,
     } = extracted;
-    
-    const newLast = extractedLast ? extractedLast.toUpperCase() : lastName;
-    const newFirst = extractedFirst ? extractedFirst.toUpperCase() : firstName;
-    const newPass = extractedPass ? extractedPass.toUpperCase() : passportNo;
+
+    const newLast = extractedLast ? String(extractedLast).toUpperCase() : lastName;
+    const newFirst = extractedFirst ? String(extractedFirst).toUpperCase() : firstName;
+    const newPass = extractedPass ? String(extractedPass).toUpperCase() : passportNo;
     const newExp = normalizeToFullDate(extractedExp || passportExpiry);
-    const newNat = extractedNat ? extractedNat.toUpperCase() : nationality;
+    const newNat = extractedNat ? String(extractedNat).toUpperCase() : nationality;
+    const mappedDest = mapDestinationCountry(extractedDest);
     const newDob = normalizeToFullDate(extractedDob || dob, true);
     const newUid = extractedUid || unifiedNumber;
     const newFileNo = extractedFileNo || icpFileNo;
@@ -497,12 +562,14 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
     if (extractedPass) setPassportNo(newPass);
     if (newExp) setPassportExpiry(newExp);
     if (extractedNat) setNationality(newNat);
+    if (mappedDest) setDestinationCountry(mappedDest);
     if (newDob) setDob(newDob);
     if (extractedUid) setUnifiedNumber(newUid);
     if (extractedFileNo) setIcpFileNo(newFileNo);
     if (newEntry) setEntryDate(newEntry);
     if (newExpiry) setExpiryDate(newExpiry);
     if (extractedCat) setVisaCategory(newCat);
+    if (extractedStatus) setStatus(extractedStatus as VisaStatus);
 
     // If entry date is present and visa category is known, calculate expiry if not present
     if (newEntry && newCat && (!newExpiry || newExpiry === 'N/A')) {
@@ -513,43 +580,109 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
       }
     }
 
-    // Trigger automated ICP validity verification
-    try {
-      const checkRes = await fetch('/api/check-visa-status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          passportNo: newPass,
-          passportExpiry: newExp,
-          nationality: newNat,
-          dob: newDob,
-          unifiedNumber: newUid,
-          visaCategory: newCat,
-          entryDate: newEntry,
-          expiryDate: newExpiry,
-          currentStatus: newStatusVal,
-          icpFileNo: newFileNo,
-        }),
-      });
-      const checkJson = await checkRes.json();
-      if (checkJson.success && checkJson.data) {
-        if (checkJson.data.calculatedExpiryDate) {
-          newExpiry = normalizeToFullDate(checkJson.data.calculatedExpiryDate);
-          setExpiryDate(newExpiry);
+    // Trigger automated ICP validity verification only when visa-specific fields exist
+    if (newEntry || newExpiry || extractedUid || extractedFileNo) {
+      try {
+        const checkRes = await fetch('/api/check-visa-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            passportNo: newPass,
+            passportExpiry: newExp,
+            nationality: newNat,
+            dob: newDob,
+            unifiedNumber: newUid,
+            visaCategory: newCat,
+            entryDate: newEntry,
+            expiryDate: newExpiry,
+            currentStatus: newStatusVal,
+            icpFileNo: newFileNo,
+          }),
+        });
+        const checkJson = await safeParseJsonResponse(checkRes);
+        if (checkRes.ok && checkJson.success && checkJson.data) {
+          if (checkJson.data.calculatedExpiryDate && !newExpiry) {
+            newExpiry = normalizeToFullDate(checkJson.data.calculatedExpiryDate);
+            setExpiryDate(newExpiry);
+          }
+          if (checkJson.data.recommendedStatus && !extractedStatus) {
+            newStatusVal = checkJson.data.recommendedStatus;
+            setStatus(newStatusVal as VisaStatus);
+          }
         }
-        if (checkJson.data.recommendedStatus) {
-          newStatusVal = checkJson.data.recommendedStatus;
-          setStatus(newStatusVal as VisaStatus);
-        }
+      } catch (e) {
+        console.warn('Auto validity check failed silently', e);
       }
-    } catch (e) {
-      console.warn('Auto validity check failed silently', e);
+    }
+
+    const extractedFieldsCount = [
+      extractedLast,
+      extractedFirst,
+      extractedPass,
+      extractedExp,
+      extractedDob,
+      extractedUid,
+      extractedFileNo,
+      extractedExpiry,
+    ].filter(Boolean).length;
+
+    if (extractedFieldsCount === 0) {
+      setScanStatus({
+        type: 'error',
+        message: 'Document attached, but no readable passport/visa fields were found. Please upload a clearer scan or fill in details manually.',
+      });
+      return;
     }
 
     setScanStatus({
       type: 'success',
-      message: `Extracted & Verified with ICP Rules: Expiry Date = ${newExpiry || 'Calculated'}, Status = ${newStatusVal || 'Set'} (UID: ${newUid || 'N/A'}, Passport: ${newPass || 'N/A'})`,
+      message: `✨ Extracted Details: ${newFirst || ''} ${newLast || ''} | Passport: ${newPass || 'N/A'}${newExp ? ` (Exp: ${newExp})` : ''}${newExpiry ? ` | Visa Exp: ${newExpiry}` : ''}`,
     });
+  };
+
+  const extractPassportOrVisaFromDataUrl = async (dataUrl: string, mimeType: string) => {
+    setIsScanning(true);
+    setScanStatus(null);
+    try {
+      const response = await fetch('/api/parse-passport', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          image: dataUrl,
+          mimeType,
+        }),
+      });
+
+      const result = await safeParseJsonResponse(response);
+
+      if (response.ok && result.success && result.data) {
+        await applyExtractedData(result.data);
+      } else if (result.isQuotaExceeded || response.status === 429) {
+        setScanStatus({
+          type: 'error',
+          message:
+            result.error ||
+            '⚠️ Document attached! AI API rate limit reached — please wait a moment and click Re-scan, or fill details manually.',
+        });
+      } else {
+        setScanStatus({
+          type: 'error',
+          message:
+            result.error ||
+            'Could not extract document details automatically. Document attached! Please verify fields manually.',
+        });
+      }
+    } catch (err: any) {
+      console.error('Scan error:', err);
+      setScanStatus({
+        type: 'error',
+        message: `Document attached! AI extraction request failed (${err?.message || 'network error'}). Please try Re-scan or enter fields manually.`,
+      });
+    } finally {
+      setIsScanning(false);
+    }
   };
 
   const handleFileUpload = async (file: File, docType: 'passport' | 'visa') => {
@@ -561,57 +694,23 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
       setVisaFileName(file.name);
     }
     setScanStatus(null);
+    setIsScanning(true);
 
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      const dataUrl = e.target?.result as string;
+    try {
+      const { dataUrl, mimeType } = await readAndOptimizeDocumentFile(file);
       if (docType === 'passport') {
         setPassportAttachment(dataUrl);
       } else {
         setVisaAttachment(dataUrl);
       }
-
-      // Call API to parse document
-      setIsScanning(true);
-      try {
-        const response = await fetch('/api/parse-passport', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            image: dataUrl,
-            mimeType: file.type || 'image/jpeg',
-          }),
-        });
-
-        const result = await response.json();
-
-        if (result.success && result.data) {
-          await applyExtractedData(result.data);
-        } else if (result.isQuotaExceeded || response.status === 429) {
-          setScanStatus({
-            type: 'error',
-            message: '⚠️ Document attached successfully! (AI rate limit reached — please fill or confirm details manually below).',
-          });
-        } else {
-          setScanStatus({
-            type: 'error',
-            message: result.error || 'Could not parse document details automatically. Document attached! Please verify fields manually.',
-          });
-        }
-      } catch (err: any) {
-        console.error('Scan error:', err);
-        setScanStatus({
-          type: 'error',
-          message: '⚠️ Document attached successfully! AI parser temporary rate limit reached — please enter fields manually.',
-        });
-      } finally {
-        setIsScanning(false);
-      }
-    };
-
-    reader.readAsDataURL(file);
+      await extractPassportOrVisaFromDataUrl(dataUrl, mimeType);
+    } catch (err: any) {
+      setIsScanning(false);
+      setScanStatus({
+        type: 'error',
+        message: err?.message || 'Could not read the selected file.',
+      });
+    }
   };
 
   // Scan passport from GitHub link or public image URL
@@ -638,9 +737,9 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         body: JSON.stringify({ imageUrl: normalized }),
       });
 
-      const result = await response.json();
+      const result = await safeParseJsonResponse(response);
 
-      if (result.success && result.data) {
+      if (response.ok && result.success && result.data) {
         if (result.imageAttachment) {
           setPassportAttachment(result.imageAttachment);
           setPassportFileName(fileName);
@@ -738,9 +837,9 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         body: JSON.stringify({ imageUrl: normalized }),
       });
 
-      const result = await response.json();
+      const result = await safeParseJsonResponse(response);
 
-      if (result.success && result.data) {
+      if (response.ok && result.success && result.data) {
         if (result.imageAttachment) {
           setVisaAttachment(result.imageAttachment);
           setVisaFileName(fileName);
@@ -858,6 +957,14 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
 
     const todayStr = new Date().toLocaleDateString('en-GB');
 
+    const selectedSalesUser =
+      assignableUsers.find((u) => u.uid === salesUserId) ||
+      (salesUserId === currentUser?.uid ? currentUser : undefined);
+    const parsedSalesCommission =
+      salesCommissionInput !== '' && !isNaN(parseFloat(salesCommissionInput))
+        ? Math.max(0, Math.round(parseFloat(salesCommissionInput) * 100) / 100)
+        : undefined;
+
     if (isGroup) {
       // Validate that at least one applicant has names and passport
       const validApplicants = groupApplicants.filter(
@@ -889,6 +996,10 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
       const sharedGroupName =
         groupName.trim() ||
         `${validApplicants[0].lastName} Group (${destinationCountry.split(' ')[0]} ${visaCategory})`;
+      const effectiveCurrency = currency || (branch === 'Dubai' ? 'AED' : 'LKR');
+      const totalGroupSell = (sellPax || 0) * effectivePax;
+      const totalGroupCost = (costPax || 0) * effectivePax;
+      const totalGroupProfit = totalGroupSell - totalGroupCost;
 
       const membersList: VisaGroupMember[] = validApplicants.map((a) => ({
         id: a.id,
@@ -926,7 +1037,7 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           purchasingPrice: costPax,
           sellingPrice: sellPax,
           paymentStatus: paymentStatus || 'Pending',
-          currency: currency || (branch === 'Dubai' ? 'AED' : 'LKR'),
+          currency: effectiveCurrency,
           passportAttachment,
           passportFileName,
           visaAttachment,
@@ -944,6 +1055,9 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           pricingMode,
           costPerPax: costPax,
           sellingPerPax: sellPax,
+          salesUserId: selectedSalesUser?.uid || undefined,
+          salesUserName: selectedSalesUser?.displayName || undefined,
+          salesCommissionAmount: selectedSalesUser ? parsedSalesCommission : undefined,
         });
       } else {
         const newVisas: VisaFollowup[] = validApplicants.map((app, idx) => ({
@@ -968,7 +1082,7 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           purchasingPrice: costPax,
           sellingPrice: sellPax,
           paymentStatus: paymentStatus || 'Pending',
-          currency: currency || (branch === 'Dubai' ? 'AED' : 'LKR'),
+          currency: effectiveCurrency,
           passportAttachment: app.passportAttachment || (idx === 0 ? passportAttachment : undefined),
           passportFileName: app.passportFileName || (idx === 0 ? passportFileName : undefined),
           visaAttachment: idx === 0 ? visaAttachment : undefined,
@@ -986,6 +1100,13 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           costPerPax: costPax,
           sellingPerPax: sellPax,
           branch: branch,
+          ...(idx === 0 && selectedSalesUser
+            ? {
+                salesUserId: selectedSalesUser.uid,
+                salesUserName: selectedSalesUser.displayName,
+                salesCommissionAmount: parsedSalesCommission,
+              }
+            : {}),
         }));
 
         if (onAddBatchVisas) {
@@ -995,6 +1116,33 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         }
       }
 
+      if (onSaveCommission && currentUser && selectedSalesUser && parsedSalesCommission !== undefined && parsedSalesCommission > 0) {
+        const nowIso = new Date().toISOString();
+        onSaveCommission({
+          id: `comm-visa-${sharedGroupId}`.slice(0, 128),
+          userId: selectedSalesUser.uid,
+          userEmail: selectedSalesUser.email,
+          userName: selectedSalesUser.displayName,
+          branch,
+          sourceType: 'visa',
+          sourceId: editingVisa?.id || undefined,
+          reference: sharedGroupId,
+          customer: customer.trim() || 'Seagull Global',
+          description: `Group Visa (${effectivePax} pax) · ${sharedGroupName} · ${visaCategory}`,
+          saleAmount: totalGroupSell,
+          profitAmount: totalGroupProfit,
+          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
+          commissionRate: selectedSalesUser.commissionRate,
+          commissionAmount: parsedSalesCommission,
+          currency: effectiveCurrency,
+          status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
+          date: nowIso.split('T')[0],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          createdBy: currentUser.uid,
+        }, { preserveStatusIfExists: true });
+      }
+
       onClose();
       return;
     }
@@ -1002,9 +1150,11 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
     // Single Visa Mode
     const numPurchasing = purchasingPrice ? parseFloat(purchasingPrice) : undefined;
     const numSelling = sellingPrice ? parseFloat(sellingPrice) : undefined;
+    const effectiveCurrency = currency || (branch === 'Dubai' ? 'AED' : 'LKR');
+    const singleProfit = (numSelling || 0) - (numPurchasing || 0);
 
     if (editingVisa && onUpdateVisa) {
-      onUpdateVisa({
+      const updatedVisa: VisaFollowup = {
         ...editingVisa,
         lastName: lastName.toUpperCase(),
         firstName: firstName.toUpperCase(),
@@ -1025,7 +1175,7 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         purchasingPrice: !isNaN(numPurchasing as number) ? numPurchasing : undefined,
         sellingPrice: !isNaN(numSelling as number) ? numSelling : undefined,
         paymentStatus: paymentStatus || 'Pending',
-        currency: currency || (branch === 'Dubai' ? 'AED' : 'LKR'),
+        currency: effectiveCurrency,
         passportAttachment,
         passportFileName,
         visaAttachment,
@@ -1035,10 +1185,43 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         icpFileNo: icpFileNo || undefined,
         isGroup: false,
         branch: branch,
-      });
+        salesUserId: selectedSalesUser?.uid || undefined,
+        salesUserName: selectedSalesUser?.displayName || undefined,
+        salesCommissionAmount: selectedSalesUser ? parsedSalesCommission : undefined,
+      };
+      onUpdateVisa(updatedVisa);
+
+      if (onSaveCommission && currentUser && selectedSalesUser && parsedSalesCommission !== undefined && parsedSalesCommission > 0) {
+        const nowIso = new Date().toISOString();
+        const fullName = `${updatedVisa.firstName} ${updatedVisa.lastName}`.trim() || 'Applicant';
+        onSaveCommission({
+          id: `comm-visa-${updatedVisa.id}`.slice(0, 128),
+          userId: selectedSalesUser.uid,
+          userEmail: selectedSalesUser.email,
+          userName: selectedSalesUser.displayName,
+          branch,
+          sourceType: 'visa',
+          sourceId: updatedVisa.id,
+          reference: updatedVisa.passportNo || updatedVisa.icpFileNo || updatedVisa.id,
+          customer: updatedVisa.customer,
+          description: `Visa · ${fullName} · ${updatedVisa.visaCategory}`,
+          saleAmount: numSelling || 0,
+          profitAmount: singleProfit,
+          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
+          commissionRate: selectedSalesUser.commissionRate,
+          commissionAmount: parsedSalesCommission,
+          currency: effectiveCurrency,
+          status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
+          date: nowIso.split('T')[0],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          createdBy: currentUser.uid,
+        }, { preserveStatusIfExists: true });
+      }
     } else {
+      const newVisaId = branch === 'Dubai' ? `v-dubai-${Date.now()}` : `v-${Date.now()}`;
       const newVisa: VisaFollowup = {
-        id: branch === 'Dubai' ? `v-dubai-${Date.now()}` : `v-${Date.now()}`,
+        id: newVisaId,
         submissionDate: todayStr,
         lastName: lastName.toUpperCase() || 'SURNAME',
         firstName: firstName.toUpperCase() || 'FIRSTNAME',
@@ -1059,7 +1242,7 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         purchasingPrice: !isNaN(numPurchasing as number) ? numPurchasing : undefined,
         sellingPrice: !isNaN(numSelling as number) ? numSelling : undefined,
         paymentStatus: paymentStatus || 'Pending',
-        currency: currency || (branch === 'Dubai' ? 'AED' : 'LKR'),
+        currency: effectiveCurrency,
         passportAttachment,
         passportFileName,
         visaAttachment,
@@ -1070,8 +1253,39 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         createdAt: new Date().toISOString(),
         isGroup: false,
         branch: branch,
+        salesUserId: selectedSalesUser?.uid || undefined,
+        salesUserName: selectedSalesUser?.displayName || undefined,
+        salesCommissionAmount: selectedSalesUser ? parsedSalesCommission : undefined,
       };
       onAddVisa(newVisa);
+
+      if (onSaveCommission && currentUser && selectedSalesUser && parsedSalesCommission !== undefined && parsedSalesCommission > 0) {
+        const nowIso = new Date().toISOString();
+        const fullName = `${newVisa.firstName} ${newVisa.lastName}`.trim() || 'Applicant';
+        onSaveCommission({
+          id: `comm-visa-${newVisa.id}`.slice(0, 128),
+          userId: selectedSalesUser.uid,
+          userEmail: selectedSalesUser.email,
+          userName: selectedSalesUser.displayName,
+          branch,
+          sourceType: 'visa',
+          sourceId: newVisa.id,
+          reference: newVisa.passportNo || newVisa.icpFileNo || newVisa.id,
+          customer: newVisa.customer,
+          description: `Visa · ${fullName} · ${newVisa.visaCategory}`,
+          saleAmount: numSelling || 0,
+          profitAmount: singleProfit,
+          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
+          commissionRate: selectedSalesUser.commissionRate,
+          commissionAmount: parsedSalesCommission,
+          currency: effectiveCurrency,
+          status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
+          date: nowIso.split('T')[0],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          createdBy: currentUser.uid,
+        }, { preserveStatusIfExists: true });
+      }
     }
 
     onClose();
@@ -1732,6 +1946,19 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
                     </div>
                     <button
                       type="button"
+                      disabled={isScanning}
+                      onClick={() => {
+                        const mime = passportAttachment.match(/^data:([^;]+);base64,/i)?.[1] || 'image/jpeg';
+                        extractPassportOrVisaFromDataUrl(passportAttachment, mime);
+                      }}
+                      className="px-1.5 py-0.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded text-[9px] font-bold cursor-pointer flex items-center space-x-0.5"
+                      title="Re-run AI Auto-Extract"
+                    >
+                      <Sparkles className="w-2.5 h-2.5" />
+                      <span>Extract</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => passportInputRef.current?.click()}
                       className="px-1.5 py-0.5 bg-white border border-slate-200 text-slate-700 rounded text-[9px] font-semibold cursor-pointer hover:bg-slate-100"
                     >
@@ -1852,6 +2079,19 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
                       <p className="font-bold text-slate-800 text-[10px] truncate">{visaFileName || 'Visa_Document.png'}</p>
                       <span className="text-[9px] text-purple-600 font-semibold">Attached</span>
                     </div>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => {
+                        const mime = visaAttachment.match(/^data:([^;]+);base64,/i)?.[1] || 'image/jpeg';
+                        extractPassportOrVisaFromDataUrl(visaAttachment, mime);
+                      }}
+                      className="px-1.5 py-0.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded text-[9px] font-bold cursor-pointer flex items-center space-x-0.5"
+                      title="Re-run AI Auto-Extract"
+                    >
+                      <Sparkles className="w-2.5 h-2.5" />
+                      <span>Extract</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => visaInputRef.current?.click()}
@@ -2023,7 +2263,7 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
                   <option value="Sri Lanka">🇱🇰 Sri Lanka</option>
                 </select>
                 <div className="flex flex-wrap gap-1">
-                  {['United Arab Emirates (UAE)', 'Saudi Arabia', 'Qatar', 'Oman', 'Kuwait', 'Malaysia', 'Singapore', 'Indonesia'].map((c) => (
+                  {['United Arab Emirates (UAE)', 'Sri Lanka', 'Saudi Arabia', 'Qatar', 'Oman', 'Kuwait', 'Malaysia', 'Singapore', 'Indonesia'].map((c) => (
                     <button
                       key={c}
                       type="button"
@@ -2032,7 +2272,7 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
                         destinationCountry === c ? 'bg-blue-600 text-white font-bold' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      {c.split(' ')[0]}
+                      {c === 'Sri Lanka' ? 'Sri Lanka' : c.split(' ')[0]}
                     </button>
                   ))}
                 </div>
@@ -2042,12 +2282,12 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="font-bold text-slate-700 block text-xs sm:text-sm">
-                  {branch === 'Dubai' ? 'Services / Visa Category' : 'Visa Category'}
+                  Services / Visa Category
                 </label>
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
                   branch === 'Dubai' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-blue-100 text-blue-800 border-blue-300'
                 }`}>
-                  {branch === 'Dubai' ? '🇦🇪 Dubai Services' : '🇱🇰 Sri Lanka Visas'}
+                  {branch === 'Dubai' ? '🇦🇪 Dubai Services' : '🇱🇰 Sri Lanka Services'}
                 </span>
               </div>
               <select
@@ -2458,6 +2698,116 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
                     <span>Partially Paid</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Salesperson & Commission Attribution */}
+          {currentUser && (
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1 text-xs flex items-center gap-1.5">
+                  <Percent className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Salesperson (Commission Attribution)</span>
+                </label>
+                {currentUser.role === 'Admin' ? (
+                  <select
+                    value={salesUserId}
+                    onChange={(e) => {
+                      const uid = e.target.value;
+                      setSalesUserId(uid);
+                      const u = assignableUsers.find((usr) => usr.uid === uid);
+                      if (u && u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0) {
+                        const pax = isGroup ? Math.max(1, groupApplicants.length) : 1;
+                        const sellVal = isGroup
+                          ? pricingMode === 'per_pax'
+                            ? (parseFloat(sellingPerPax) || 0) * pax
+                            : parseFloat(sellingPrice) || 0
+                          : parseFloat(sellingPrice) || 0;
+                        const costVal = isGroup
+                          ? pricingMode === 'per_pax'
+                            ? (parseFloat(costPerPax) || 0) * pax
+                            : parseFloat(purchasingPrice) || 0
+                          : parseFloat(purchasingPrice) || 0;
+                        const calc = calculateCommissionAmount(
+                          u.commissionBasis,
+                          u.commissionRate,
+                          sellVal,
+                          sellVal - costVal
+                        );
+                        setSalesCommissionInput(String(calc));
+                      } else if (!uid) {
+                        setSalesCommissionInput('');
+                      }
+                    }}
+                    className="w-full bg-white border border-slate-300 rounded-lg p-2 font-semibold text-slate-900 text-xs cursor-pointer"
+                  >
+                    <option value="">No Sales Commission</option>
+                    {assignableUsers.map((u) => (
+                      <option key={u.uid} value={u.uid}>
+                        {u.displayName} ({u.role})
+                        {u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0
+                          ? ` · ${u.commissionRate}${u.commissionBasis === 'fixed' ? ` ${u.commissionCurrency || ''}` : '%'}`
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (salesUserId) {
+                        setSalesUserId('');
+                        setSalesCommissionInput('');
+                      } else {
+                        setSalesUserId(currentUser.uid);
+                        if (currentUser.commissionBasis && currentUser.commissionBasis !== 'none' && (currentUser.commissionRate || 0) > 0) {
+                          const pax = isGroup ? Math.max(1, groupApplicants.length) : 1;
+                          const sellVal = isGroup
+                            ? pricingMode === 'per_pax'
+                              ? (parseFloat(sellingPerPax) || 0) * pax
+                              : parseFloat(sellingPrice) || 0
+                            : parseFloat(sellingPrice) || 0;
+                          const costVal = isGroup
+                            ? pricingMode === 'per_pax'
+                              ? (parseFloat(costPerPax) || 0) * pax
+                              : parseFloat(purchasingPrice) || 0
+                            : parseFloat(purchasingPrice) || 0;
+                          const calc = calculateCommissionAmount(
+                            currentUser.commissionBasis,
+                            currentUser.commissionRate,
+                            sellVal,
+                            sellVal - costVal
+                          );
+                          setSalesCommissionInput(String(calc));
+                        }
+                      }
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border text-left cursor-pointer ${
+                      salesUserId
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {salesUserId ? `✓ Attributed to ${currentUser.displayName}` : `+ Log my commission (${currentUser.displayName})`}
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1 text-xs">
+                  Commission Amount ({currency || 'AED'})
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  disabled={!salesUserId}
+                  value={salesCommissionInput}
+                  onChange={(e) => setSalesCommissionInput(e.target.value)}
+                  placeholder={salesUserId ? '0.00' : 'Select salesperson first'}
+                  className="w-full bg-white border border-slate-300 rounded-lg p-2 font-mono font-bold text-emerald-700 text-xs disabled:bg-slate-100"
+                />
               </div>
             </div>
           )}

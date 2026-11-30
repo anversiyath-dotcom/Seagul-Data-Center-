@@ -363,3 +363,104 @@ export function parsePassportMRZ(mrzText: string): ParsedMRZ | null {
     return null;
   }
 }
+
+/**
+ * Infers an accurate MIME type from a File object (handling cases where file.type is empty).
+ */
+export function inferDocumentMimeType(file: File): string {
+  const rawType = (file.type || '').trim().toLowerCase();
+  if (rawType && rawType !== 'application/octet-stream') {
+    return rawType === 'image/jpg' ? 'image/jpeg' : rawType;
+  }
+  const lowerName = (file.name || '').toLowerCase();
+  if (lowerName.endsWith('.pdf')) return 'application/pdf';
+  if (lowerName.endsWith('.png')) return 'image/png';
+  if (lowerName.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
+
+/**
+ * Reads an uploaded document/image as a Data URL and resizes oversized raster images (>900KB or >1800px)
+ * so AI OCR extraction is fast and reliable and attachments stay within Firestore document limits.
+ */
+export async function readAndOptimizeDocumentFile(
+  file: File
+): Promise<{ dataUrl: string; mimeType: string }> {
+  const mimeType = inferDocumentMimeType(file);
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve((e.target?.result as string) || '');
+    reader.onerror = () => reject(new Error('Failed to read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (!mimeType.startsWith('image/') || mimeType === 'image/svg+xml') {
+    return { dataUrl: rawDataUrl, mimeType };
+  }
+
+  // Only compress if larger than ~750KB or potentially huge mobile dimensions
+  if (file.size <= 750 * 1024) {
+    return { dataUrl: rawDataUrl, mimeType };
+  }
+
+  try {
+    const optimizedDataUrl = await new Promise<string>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const MAX_DIM = 1800;
+        let { width, height } = img;
+        if (width <= MAX_DIM && height <= MAX_DIM && file.size <= 1.2 * 1024 * 1024) {
+          resolve(rawDataUrl);
+          return;
+        }
+        if (width > MAX_DIM || height > MAX_DIM) {
+          const ratio = Math.min(MAX_DIM / width, MAX_DIM / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.88);
+        resolve(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    });
+
+    const detected = optimizedDataUrl.match(/^data:([^;]+);base64,/i)?.[1] || mimeType;
+    return { dataUrl: optimizedDataUrl, mimeType: detected };
+  } catch {
+    return { dataUrl: rawDataUrl, mimeType };
+  }
+}
+
+/**
+ * Safely parses a fetch Response as JSON, gracefully handling non-JSON proxy/server error pages.
+ */
+export async function safeParseJsonResponse(response: Response): Promise<any> {
+  const text = await response.text();
+  if (!text) {
+    return {
+      success: response.ok,
+      error: response.ok ? undefined : `Empty error response (HTTP ${response.status})`,
+    };
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    const cleanSnippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    return {
+      success: false,
+      error: `Server returned HTTP ${response.status}${cleanSnippet ? `: ${cleanSnippet}` : ''}`,
+    };
+  }
+}
+

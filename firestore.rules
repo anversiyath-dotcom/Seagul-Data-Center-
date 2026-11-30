@@ -59,7 +59,9 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'branchAccess', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'phone', 'jobTitle', 'role',
-          'branchAccess', 'status', 'photoURL', 'inviteId', 'createdAt', 'updatedAt', 'createdBy'
+          'branchAccess', 'status', 'photoURL', 'inviteId',
+          'commissionBasis', 'commissionRate', 'commissionCurrency',
+          'createdAt', 'updatedAt', 'createdBy'
         ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
@@ -73,6 +75,9 @@ service cloud.firestore {
         && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 80))
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
         && (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128))
+        && (!('commissionBasis' in data) || data.commissionBasis in ['none', 'profit_percent', 'sales_percent', 'fixed'])
+        && (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100000000))
+        && (!('commissionCurrency' in data) || (data.commissionCurrency is string && data.commissionCurrency.size() <= 16))
         && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128));
     }
 
@@ -80,7 +85,9 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'branchAccess', 'status', 'createdAt', 'updatedAt', 'createdBy'])
         && data.keys().hasOnly([
           'id', 'email', 'displayName', 'phone', 'jobTitle',
-          'role', 'branchAccess', 'status', 'createdAt', 'updatedAt', 'createdBy'
+          'role', 'branchAccess', 'status',
+          'commissionBasis', 'commissionRate', 'commissionCurrency',
+          'createdAt', 'updatedAt', 'createdBy'
         ])
         && isValidId(data.id)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
@@ -92,7 +99,45 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
         && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 128
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 80));
+        && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 80))
+        && (!('commissionBasis' in data) || data.commissionBasis in ['none', 'profit_percent', 'sales_percent', 'fixed'])
+        && (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100000000))
+        && (!('commissionCurrency' in data) || (data.commissionCurrency is string && data.commissionCurrency.size() <= 16));
+    }
+
+    function isValidSalesCommission(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'branch', 'sourceType', 'description',
+          'commissionAmount', 'currency', 'status', 'date', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'branch', 'sourceType', 'sourceId',
+          'reference', 'customer', 'description', 'saleAmount', 'profitAmount',
+          'commissionBasis', 'commissionRate', 'commissionAmount', 'currency',
+          'status', 'date', 'notes', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidId(data.createdBy)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.branch in ['Dubai', 'Negombo']
+        && data.sourceType in ['visa', 'ticket', 'manual']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 300
+        && data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.status in ['Pending', 'Approved', 'Paid']
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 254))
+        && (!('sourceId' in data) || (data.sourceId is string && data.sourceId.size() <= 128))
+        && (!('reference' in data) || (data.reference is string && data.reference.size() <= 120))
+        && (!('customer' in data) || (data.customer is string && data.customer.size() <= 200))
+        && (!('saleAmount' in data) || data.saleAmount is number)
+        && (!('profitAmount' in data) || data.profitAmount is number)
+        && (!('commissionBasis' in data) || data.commissionBasis in ['none', 'profit_percent', 'sales_percent', 'fixed'])
+        && (!('commissionRate' in data) || data.commissionRate is number)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000));
     }
 
     function isValidTicket(data) {
@@ -108,13 +153,17 @@ service cloud.firestore {
           'ticketFileName', 'isGroupBooking', 'groupName', 'groupSize', 'pricingMode',
           'costPrice', 'sellingPrice', 'profit', 'profitMargin', 'costPerPax',
           'sellingPerPax', 'profitPerPax', 'paymentStatus', 'hideCustomer',
-          'hideSupplier', 'hideRefundable', 'branch'
+          'hideSupplier', 'hideRefundable', 'branch',
+          'salesUserId', 'salesUserName', 'salesCommissionAmount'
         ])
         && isValidId(data.id)
         && data.status is string && data.status.size() > 0 && data.status.size() <= 60
         && data.customer is string && data.customer.size() <= 200
         && (!('branch' in data) || data.branch in ['Dubai', 'Negombo'])
         && (!('currency' in data) || (data.currency is string && data.currency.size() <= 16))
+        && (!('salesUserId' in data) || (data.salesUserId is string && data.salesUserId.size() <= 128))
+        && (!('salesUserName' in data) || (data.salesUserName is string && data.salesUserName.size() <= 120))
+        && (!('salesCommissionAmount' in data) || (data.salesCommissionAmount is number && data.salesCommissionAmount >= 0))
         && (!('travelers' in data) || (data.travelers is list && data.travelers.size() <= 200))
         && (!('itinerary' in data) || (data.itinerary is list && data.itinerary.size() <= 50))
         && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 50))
@@ -131,13 +180,17 @@ service cloud.firestore {
           'passportAttachment', 'passportFileName', 'visaAttachment', 'visaFileName',
           'unifiedNumber', 'dob', 'icpFileNo', 'lastCheckedAt', 'autoCheckEnabled',
           'createdAt', 'isGroup', 'groupName', 'groupId', 'groupSize',
-          'groupMemberIndex', 'groupMembers', 'pricingMode', 'costPerPax', 'sellingPerPax', 'branch'
+          'groupMemberIndex', 'groupMembers', 'pricingMode', 'costPerPax', 'sellingPerPax', 'branch',
+          'salesUserId', 'salesUserName', 'salesCommissionAmount'
         ])
         && isValidId(data.id)
         && data.status is string && data.status.size() > 0 && data.status.size() <= 60
         && data.passportNo is string && data.passportNo.size() <= 60
         && (!('branch' in data) || data.branch in ['Dubai', 'Negombo'])
         && (!('currency' in data) || (data.currency is string && data.currency.size() <= 16))
+        && (!('salesUserId' in data) || (data.salesUserId is string && data.salesUserId.size() <= 128))
+        && (!('salesUserName' in data) || (data.salesUserName is string && data.salesUserName.size() <= 120))
+        && (!('salesCommissionAmount' in data) || (data.salesCommissionAmount is number && data.salesCommissionAmount >= 0))
         && (!('groupMembers' in data) || (data.groupMembers is list && data.groupMembers.size() <= 200));
     }
 
@@ -196,7 +249,7 @@ service cloud.firestore {
           // Bootstrapped admin account
           (isBootstrappedAdmin() && incoming().role == 'Admin' && incoming().status == 'Active' && incoming().branchAccess == 'All')
           ||
-          // Pre-invited account atomically claimed
+          // Pre-invited account atomically claimed (cannot alter invited role, branch, or commission)
           (
             'inviteId' in incoming()
             && isValidId(incoming().inviteId)
@@ -205,12 +258,20 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/userInvites/$(incoming().inviteId)).data.status == 'Pending'
             && get(/databases/$(database)/documents/userInvites/$(incoming().inviteId)).data.role == incoming().role
             && get(/databases/$(database)/documents/userInvites/$(incoming().inviteId)).data.branchAccess == incoming().branchAccess
+            && incoming().get('commissionBasis', 'none') == get(/databases/$(database)/documents/userInvites/$(incoming().inviteId)).data.get('commissionBasis', 'none')
+            && incoming().get('commissionRate', 0) == get(/databases/$(database)/documents/userInvites/$(incoming().inviteId)).data.get('commissionRate', 0)
             && incoming().status == 'Active'
             && getAfter(/databases/$(database)/documents/userInvites/$(incoming().inviteId)).data.status == 'Claimed'
           )
           ||
-          // Self-registration without invite defaults strictly to Pending Staff
-          (incoming().role == 'Staff' && incoming().status == 'Pending')
+          // Self-registration without invite defaults strictly to Pending Staff with no commission
+          (
+            incoming().role == 'Staff'
+            && incoming().status == 'Pending'
+            && !('commissionBasis' in incoming())
+            && !('commissionRate' in incoming())
+            && !('commissionCurrency' in incoming())
+          )
         );
 
       allow update: if isValidId(userId)
@@ -220,15 +281,16 @@ service cloud.firestore {
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && (
-          // Admins can update roles, branch access, status, and profile details
+          // Admins can update roles, branch access, status, commission rules, and profile details
           (
             isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'phone', 'jobTitle', 'role', 'branchAccess', 'status', 'photoURL', 'updatedAt'
+              'displayName', 'phone', 'jobTitle', 'role', 'branchAccess', 'status',
+              'commissionBasis', 'commissionRate', 'commissionCurrency', 'photoURL', 'updatedAt'
             ])
           )
           ||
-          // Users can only update their own contact details (never role, branchAccess, or status)
+          // Users can only update their own contact details (never role, branchAccess, status, or commission rate)
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -276,6 +338,46 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // --- Sales Commissions Collection (Per-User Commission Records) ---
+    match /salesCommissions/{commissionId} {
+      allow get: if isValidId(commissionId) && isActiveStaff() && (
+        isAdmin() ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isActiveStaff() && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid
+      );
+
+      allow create: if isValidId(commissionId)
+        && isActiveStaff()
+        && isValidSalesCommission(incoming())
+        && incoming().id == commissionId
+        && incoming().createdBy == request.auth.uid
+        && (
+          isAdmin()
+          || (incoming().userId == request.auth.uid && incoming().status == 'Pending')
+        );
+
+      allow update: if isValidId(commissionId)
+        && isActiveStaff()
+        && isValidSalesCommission(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && (
+          isAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && existing().status == 'Pending'
+            && incoming().userId == request.auth.uid
+            && incoming().status == 'Pending'
+          )
+        );
+
+      allow delete: if isValidId(commissionId) && isAdmin();
     }
 
     // --- Operational Collections (Active Staff & Admin) ---

@@ -4,7 +4,8 @@ import {
   UserInvite,
   UserRole,
   UserBranchAccess,
-  UserAccountStatus
+  UserAccountStatus,
+  CommissionBasis
 } from '../types';
 import {
   createUserAccountInvite,
@@ -30,7 +31,9 @@ import {
   Save,
   UserCheck,
   Ban,
-  Search
+  Search,
+  Percent,
+  Plus
 } from 'lucide-react';
 
 interface UserAccountsModalProps {
@@ -39,6 +42,20 @@ interface UserAccountsModalProps {
   currentUser: UserAccount;
   users: UserAccount[];
   invites: UserInvite[];
+  onOpenAddCommissionForUser?: (uid: string) => void;
+}
+
+function formatCommissionSummary(
+  basis?: CommissionBasis,
+  rate?: number,
+  currency?: string
+): string {
+  if (!basis || basis === 'none' || !rate || rate <= 0) {
+    return 'No default commission';
+  }
+  if (basis === 'profit_percent') return `${rate}% of Net Profit`;
+  if (basis === 'sales_percent') return `${rate}% of Sale Price`;
+  return `${currency || 'AED'} ${rate.toLocaleString()} / sale`;
 }
 
 export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
@@ -47,6 +64,7 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
   currentUser,
   users,
   invites,
+  onOpenAddCommissionForUser,
 }) => {
   const isAdmin = currentUser.role === 'Admin';
   const [activeTab, setActiveTab] = useState<'manage' | 'create' | 'profile'>(isAdmin ? 'manage' : 'profile');
@@ -59,6 +77,13 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
   const [newJobTitle, setNewJobTitle] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('Staff');
   const [newBranch, setNewBranch] = useState<UserBranchAccess>('Negombo');
+  const [newCommissionBasis, setNewCommissionBasis] = useState<CommissionBasis>('none');
+  const [newCommissionRate, setNewCommissionRate] = useState('');
+  const [newCommissionCurrency, setNewCommissionCurrency] = useState('LKR');
+  const [editingCommissionUid, setEditingCommissionUid] = useState<string | null>(null);
+  const [editBasis, setEditBasis] = useState<CommissionBasis>('none');
+  const [editRate, setEditRate] = useState('');
+  const [editCurrency, setEditCurrency] = useState('AED');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -110,6 +135,11 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
 
     setIsSubmitting(true);
     try {
+      const parsedRate =
+        newCommissionBasis !== 'none' && newCommissionRate.trim() !== ''
+          ? Math.max(0, parseFloat(newCommissionRate) || 0)
+          : 0;
+
       // If user already registered in `users`, activate & update them directly
       const existingUser = users.find(u => u.email.toLowerCase() === cleanEmail);
       if (existingUser) {
@@ -120,6 +150,9 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
           role: newRole,
           branchAccess: newBranch,
           status: 'Active',
+          commissionBasis: newCommissionBasis,
+          commissionRate: parsedRate,
+          commissionCurrency: newCommissionCurrency,
         });
         setFeedback({
           type: 'success',
@@ -133,6 +166,9 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
           jobTitle: newJobTitle.trim(),
           role: newRole,
           branchAccess: newBranch,
+          commissionBasis: newCommissionBasis,
+          commissionRate: parsedRate,
+          commissionCurrency: newCommissionCurrency,
           createdByUid: currentUser.uid,
         });
         setFeedback({
@@ -147,6 +183,9 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
       setNewJobTitle('');
       setNewRole('Staff');
       setNewBranch('Negombo');
+      setNewCommissionBasis('none');
+      setNewCommissionRate('');
+      setNewCommissionCurrency('LKR');
       setActiveTab('manage');
     } catch (err: unknown) {
       setFeedback({ type: 'error', text: formatReadableFirestoreError(err) || 'Failed to create user account.' });
@@ -381,13 +420,68 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Branch Access *</label>
                   <select
                     value={newBranch}
-                    onChange={(e) => setNewBranch(e.target.value as UserBranchAccess)}
+                    onChange={(e) => {
+                      const nextBranch = e.target.value as UserBranchAccess;
+                      setNewBranch(nextBranch);
+                      setNewCommissionCurrency(nextBranch === 'Dubai' ? 'AED' : 'LKR');
+                    }}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none cursor-pointer"
                   >
                     <option value="Negombo">🇱🇰 Negombo Branch Only (LKR)</option>
                     <option value="Dubai">🇦🇪 Dubai Branch Only (AED)</option>
                     <option value="All">🏢 All Branches (Dubai & Negombo)</option>
                   </select>
+                </div>
+
+                {/* Default Sales Commission */}
+                <div className="md:col-span-2 bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 uppercase">
+                    <Percent className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Default Sales Commission (Optional)</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Commission Basis</label>
+                      <select
+                        value={newCommissionBasis}
+                        onChange={(e) => setNewCommissionBasis(e.target.value as CommissionBasis)}
+                        className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer"
+                      >
+                        <option value="none">No Default Rate</option>
+                        <option value="profit_percent">% of Net Profit</option>
+                        <option value="sales_percent">% of Selling Price</option>
+                        <option value="fixed">Fixed Amount per Sale</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {newCommissionBasis === 'fixed' ? `Amount (${newCommissionCurrency})` : 'Rate (%)'}
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        disabled={newCommissionBasis === 'none'}
+                        value={newCommissionRate}
+                        onChange={(e) => setNewCommissionRate(e.target.value)}
+                        placeholder={newCommissionBasis === 'fixed' ? 'e.g. 50' : 'e.g. 10'}
+                        className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Currency</label>
+                      <select
+                        value={newCommissionCurrency}
+                        disabled={newCommissionBasis === 'none'}
+                        onChange={(e) => setNewCommissionCurrency(e.target.value)}
+                        className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer disabled:bg-slate-100"
+                      >
+                        <option value="AED">AED</option>
+                        <option value="LKR">LKR</option>
+                        <option value="USD">USD</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -457,7 +551,7 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                             </span>
                           </div>
                           <div className="text-xs text-slate-600 font-mono">{inv.email}</div>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-2 pt-0.5">
+                          <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2 pt-0.5">
                             <span>Role: <strong>{inv.role}</strong></span>
                             <span>•</span>
                             <span>
@@ -466,6 +560,14 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                                 {inv.branchAccess === 'Dubai' ? '🇦🇪 Dubai' : inv.branchAccess === 'Negombo' ? '🇱🇰 Negombo' : '🏢 All'}
                               </strong>
                             </span>
+                            {inv.commissionBasis && inv.commissionBasis !== 'none' && (inv.commissionRate || 0) > 0 && (
+                              <>
+                                <span>•</span>
+                                <span className="text-emerald-700 font-semibold">
+                                  Commission: {formatCommissionSummary(inv.commissionBasis, inv.commissionRate, inv.commissionCurrency)}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -519,11 +621,12 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                   const isSelf = u.uid === currentUser.uid;
                   const isPending = u.status === 'Pending';
                   const isSuspended = u.status === 'Suspended';
+                  const isEditingThisCommission = editingCommissionUid === u.uid;
 
                   return (
                     <div
                       key={u.uid}
-                      className={`rounded-xl border p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                      className={`rounded-xl border p-4 space-y-3 ${
                         isPending
                           ? 'bg-amber-50/70 border-amber-300'
                           : isSuspended
@@ -531,142 +634,259 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                           : 'bg-white border-slate-200'
                       }`}
                     >
-                      <div className="flex items-start space-x-3">
-                        <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-black text-sm shrink-0">
-                          {u.displayName.charAt(0).toUpperCase()}
-                        </div>
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-extrabold text-sm text-slate-900">{u.displayName}</span>
-                            {isSelf && (
-                              <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full text-[10px] font-bold">
-                                You
-                              </span>
-                            )}
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                u.status === 'Active'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : isPending
-                                  ? 'bg-amber-200 text-amber-950'
-                                  : 'bg-red-100 text-red-800'
-                              }`}
-                            >
-                              {u.status}
-                            </span>
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div className="flex items-start space-x-3">
+                          <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-black text-sm shrink-0">
+                            {u.displayName.charAt(0).toUpperCase()}
                           </div>
-                          <div className="text-xs text-slate-600 font-mono">{u.email}</div>
-                          {(u.jobTitle || u.phone) && (
-                            <div className="text-[11px] text-slate-500">
-                              {[u.jobTitle, u.phone].filter(Boolean).join(' • ')}
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-extrabold text-sm text-slate-900">{u.displayName}</span>
+                              {isSelf && (
+                                <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full text-[10px] font-bold">
+                                  You
+                                </span>
+                              )}
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  u.status === 'Active'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : isPending
+                                    ? 'bg-amber-200 text-amber-950'
+                                    : 'bg-red-100 text-red-800'
+                                }`}
+                              >
+                                {u.status}
+                              </span>
                             </div>
+                            <div className="text-xs text-slate-600 font-mono">{u.email}</div>
+                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
+                              {(u.jobTitle || u.phone) && (
+                                <span>{[u.jobTitle, u.phone].filter(Boolean).join(' • ')}</span>
+                              )}
+                              {(u.jobTitle || u.phone) && <span>·</span>}
+                              <span className="font-semibold text-emerald-700 tabular-nums">
+                                Sales Commission: {formatCommissionSummary(u.commissionBasis, u.commissionRate, u.commissionCurrency)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Controls */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={u.role}
+                            disabled={isSelf}
+                            onChange={(e) =>
+                              runAdminAction(
+                                () => updateUserAccountByAdmin(u.uid, { role: e.target.value as UserRole }),
+                                `Updated role for ${u.displayName}.`
+                              )
+                            }
+                            className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 cursor-pointer disabled:opacity-60"
+                            title="Role"
+                          >
+                            <option value="Staff">Staff</option>
+                            <option value="Manager">Manager</option>
+                            <option value="Admin">Admin</option>
+                          </select>
+
+                          <select
+                            value={u.branchAccess}
+                            disabled={isSelf}
+                            onChange={(e) =>
+                              runAdminAction(
+                                () => updateUserAccountByAdmin(u.uid, { branchAccess: e.target.value as UserBranchAccess }),
+                                `Updated branch access for ${u.displayName}.`
+                              )
+                            }
+                            className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 cursor-pointer disabled:opacity-60"
+                            title="Branch Access"
+                          >
+                            <option value="Negombo">🇱🇰 Negombo</option>
+                            <option value="Dubai">🇦🇪 Dubai</option>
+                            <option value="All">🏢 All Branches</option>
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingThisCommission) {
+                                setEditingCommissionUid(null);
+                              } else {
+                                setEditingCommissionUid(u.uid);
+                                setEditBasis(u.commissionBasis || 'none');
+                                setEditRate(u.commissionRate !== undefined ? String(u.commissionRate) : '');
+                                setEditCurrency(u.commissionCurrency || (u.branchAccess === 'Dubai' ? 'AED' : 'LKR'));
+                              }
+                            }}
+                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            title="Set default sales commission rate for this user"
+                          >
+                            <Percent className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Rate</span>
+                          </button>
+
+                          {u.status === 'Active' && onOpenAddCommissionForUser && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenAddCommissionForUser(u.uid);
+                              }}
+                              className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              title="Add a sales commission entry to this user"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add Commission</span>
+                            </button>
+                          )}
+
+                          {!isSelf && (
+                            <>
+                              {u.status !== 'Active' ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    runAdminAction(
+                                      () => updateUserAccountByAdmin(u.uid, { status: 'Active' as UserAccountStatus }),
+                                      `Activated ${u.displayName}.`
+                                    )
+                                  }
+                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center space-x-1 cursor-pointer shadow-xs"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  <span>{isPending ? 'Approve & Activate' : 'Reactivate'}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    runAdminAction(
+                                      () => updateUserAccountByAdmin(u.uid, { status: 'Suspended' as UserAccountStatus }),
+                                      `Suspended ${u.displayName}.`
+                                    )
+                                  }
+                                  className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold rounded-lg flex items-center space-x-1 cursor-pointer"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>Suspend</span>
+                                </button>
+                              )}
+
+                              {confirmDeleteId === u.uid ? (
+                                <div className="flex items-center space-x-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      runAdminAction(async () => {
+                                        await deleteUserAccount(u.uid);
+                                        setConfirmDeleteId(null);
+                                      }, `Deleted user account for ${u.displayName}.`)
+                                    }
+                                    className="px-2.5 py-1.5 bg-red-600 text-white text-xs font-bold rounded-lg cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1.5 bg-slate-200 text-slate-700 text-xs font-bold rounded-lg cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(u.uid)}
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                  title="Delete user account"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
 
-                      {/* Controls */}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={u.role}
-                          disabled={isSelf}
-                          onChange={(e) =>
-                            runAdminAction(
-                              () => updateUserAccountByAdmin(u.uid, { role: e.target.value as UserRole }),
-                              `Updated role for ${u.displayName}.`
-                            )
-                          }
-                          className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 cursor-pointer disabled:opacity-60"
-                          title="Role"
-                        >
-                          <option value="Staff">Staff</option>
-                          <option value="Manager">Manager</option>
-                          <option value="Admin">Admin</option>
-                        </select>
-
-                        <select
-                          value={u.branchAccess}
-                          disabled={isSelf}
-                          onChange={(e) =>
-                            runAdminAction(
-                              () => updateUserAccountByAdmin(u.uid, { branchAccess: e.target.value as UserBranchAccess }),
-                              `Updated branch access for ${u.displayName}.`
-                            )
-                          }
-                          className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 cursor-pointer disabled:opacity-60"
-                          title="Branch Access"
-                        >
-                          <option value="Negombo">🇱🇰 Negombo</option>
-                          <option value="Dubai">🇦🇪 Dubai</option>
-                          <option value="All">🏢 All Branches</option>
-                        </select>
-
-                        {!isSelf && (
-                          <>
-                            {u.status !== 'Active' ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  runAdminAction(
-                                    () => updateUserAccountByAdmin(u.uid, { status: 'Active' as UserAccountStatus }),
-                                    `Activated ${u.displayName}.`
-                                  )
-                                }
-                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center space-x-1 cursor-pointer shadow-xs"
-                              >
-                                <UserCheck className="w-3.5 h-3.5" />
-                                <span>{isPending ? 'Approve & Activate' : 'Reactivate'}</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  runAdminAction(
-                                    () => updateUserAccountByAdmin(u.uid, { status: 'Suspended' as UserAccountStatus }),
-                                    `Suspended ${u.displayName}.`
-                                  )
-                                }
-                                className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold rounded-lg flex items-center space-x-1 cursor-pointer"
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                                <span>Suspend</span>
-                              </button>
-                            )}
-
-                            {confirmDeleteId === u.uid ? (
-                              <div className="flex items-center space-x-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    runAdminAction(async () => {
-                                      await deleteUserAccount(u.uid);
-                                      setConfirmDeleteId(null);
-                                    }, `Deleted user account for ${u.displayName}.`)
-                                  }
-                                  className="px-2.5 py-1.5 bg-red-600 text-white text-xs font-bold rounded-lg cursor-pointer"
-                                >
-                                  Delete
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="px-2 py-1.5 bg-slate-200 text-slate-700 text-xs font-bold rounded-lg cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(u.uid)}
-                                className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                title="Delete user account"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
+                      {isEditingThisCommission && (
+                        <div className="pt-3 border-t border-slate-200 flex flex-wrap items-end gap-2.5 bg-slate-50/80 p-3 rounded-lg">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                              Commission Basis
+                            </label>
+                            <select
+                              value={editBasis}
+                              onChange={(e) => setEditBasis(e.target.value as CommissionBasis)}
+                              className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer"
+                            >
+                              <option value="none">No Default Rate</option>
+                              <option value="profit_percent">% of Net Profit</option>
+                              <option value="sales_percent">% of Selling Price</option>
+                              <option value="fixed">Fixed per Sale</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                              {editBasis === 'fixed' ? `Amount (${editCurrency})` : 'Rate (%)'}
+                            </label>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              disabled={editBasis === 'none'}
+                              value={editRate}
+                              onChange={(e) => setEditRate(e.target.value)}
+                              placeholder="0"
+                              className="w-28 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 disabled:bg-slate-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                              Currency
+                            </label>
+                            <select
+                              value={editCurrency}
+                              disabled={editBasis === 'none'}
+                              onChange={(e) => setEditCurrency(e.target.value)}
+                              className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer disabled:bg-slate-100"
+                            >
+                              <option value="AED">AED</option>
+                              <option value="LKR">LKR</option>
+                              <option value="USD">USD</option>
+                            </select>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                runAdminAction(async () => {
+                                  const rateNum =
+                                    editBasis === 'none' ? 0 : Math.max(0, parseFloat(editRate) || 0);
+                                  await updateUserAccountByAdmin(u.uid, {
+                                    commissionBasis: editBasis,
+                                    commissionRate: rateNum,
+                                    commissionCurrency: editCurrency,
+                                  });
+                                  setEditingCommissionUid(null);
+                                }, `Saved default sales commission for ${u.displayName}.`)
+                              }
+                              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer"
+                            >
+                              Save Rate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingCommissionUid(null)}
+                              className="px-2.5 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -730,6 +950,16 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                     onChange={(e) => setMyJobTitle(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
+                </div>
+                <div className="sm:col-span-2 bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-600">Assigned Sales Commission Rate</span>
+                  <span className="font-mono font-bold text-emerald-700">
+                    {formatCommissionSummary(
+                      currentUser.commissionBasis,
+                      currentUser.commissionRate,
+                      currentUser.commissionCurrency
+                    )}
+                  </span>
                 </div>
               </div>
 

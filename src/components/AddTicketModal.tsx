@@ -1,15 +1,21 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { TicketFollowup, TicketStatus, CustomerType, TicketPaymentStatus, Traveler, BranchOffice, BRANCH_CONFIG, VisaFollowup } from '../types';
+import { TicketFollowup, TicketStatus, CustomerType, TicketPaymentStatus, Traveler, BranchOffice, BRANCH_CONFIG, VisaFollowup, UserAccount, SalesCommission } from '../types';
 import { 
   X, Plus, Plane, DollarSign, Building2, User, Calendar, MapPin, Luggage, 
   AlertTriangle, ExternalLink, Edit3, Save, Upload, FileText, Sparkles, 
   CheckCircle2, Trash2, Loader2, Paperclip, Image as ImageIcon, Clock,
   Users, TrendingUp, TrendingDown, Calculator, Check, ArrowRight, Copy, ClipboardList,
-  Link, Globe
+  Link, Globe, Percent
 } from 'lucide-react';
-import { normalizeGitHubUrl, normalizeToFullDate } from '../utils/imageUrlHelpers';
+import {
+  normalizeGitHubUrl,
+  normalizeToFullDate,
+  readAndOptimizeDocumentFile,
+  safeParseJsonResponse,
+} from '../utils/imageUrlHelpers';
 import { isPaidPaymentStatus, isPartialPaymentStatus, isUnpaidPaymentStatus } from '../utils/paymentUtils';
 import { lookupExistingPassengerRecords } from '../utils/passengerTrackerHelpers';
+import { calculateCommissionAmount } from '../lib/firestoreService';
 
 interface AddTicketModalProps {
   isOpen: boolean;
@@ -23,6 +29,9 @@ interface AddTicketModalProps {
   onOpenExistingTicket?: (ticket: TicketFollowup) => void;
   onOpenExistingVisa?: (visa: VisaFollowup) => void;
   defaultBranch?: BranchOffice;
+  currentUser?: UserAccount | null;
+  allUsers?: UserAccount[];
+  onSaveCommission?: (commission: SalesCommission, options?: { preserveStatusIfExists?: boolean }) => void;
 }
 
 export const AddTicketModal: React.FC<AddTicketModalProps> = ({
@@ -37,6 +46,9 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
   onOpenExistingTicket,
   onOpenExistingVisa,
   defaultBranch = 'Negombo',
+  currentUser,
+  allUsers = [],
+  onSaveCommission,
 }) => {
   const [branch, setBranch] = useState<BranchOffice>(editingTicket?.branch || defaultBranch || 'Negombo');
   const [ticketNumbersText, setTicketNumbersText] = useState('');
@@ -76,6 +88,18 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
   const [sellingPerPax, setSellingPerPax] = useState<string>('125000');
   const [currency, setCurrency] = useState<string>('LKR');
   const [paymentStatus, setPaymentStatus] = useState<TicketPaymentStatus>('Pending');
+
+  // Salesperson & Commission attribution state
+  const [salesUserId, setSalesUserId] = useState<string>('');
+  const [salesCommissionInput, setSalesCommissionInput] = useState<string>('');
+
+  const assignableUsers = useMemo(() => {
+    const active = allUsers.filter((u) => u.status === 'Active');
+    if (currentUser && !active.some((u) => u.uid === currentUser.uid)) {
+      return [currentUser, ...active];
+    }
+    return active.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }, [allUsers, currentUser]);
 
   // Dynamic Passenger List for Group or Individual
   const [groupTravelers, setGroupTravelers] = useState<Array<{ id: string; name: string; ticketNo: string }>>([
@@ -207,6 +231,12 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
         { id: `trv-${Date.now()}-1`, name: 'MRS ARUMAKSAYAKKARALAGE / RASIKA', ticketNo: '1572134128637' }
       ]);
     }
+    setSalesUserId(editingTicket?.salesUserId || '');
+    setSalesCommissionInput(
+      editingTicket?.salesCommissionAmount !== undefined
+        ? String(editingTicket.salesCommissionAmount)
+        : ''
+    );
     setOverrideDuplicate(false);
     setShowDuplicateError(false);
     setScanStatus(null);
@@ -298,17 +328,93 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
       }));
       setGroupTravelers(trvs);
       setGroupSize(trvs.length);
+    } else if (extractedTraveler || (Array.isArray(extractedTickets) && extractedTickets[0])) {
+      setGroupTravelers([
+        {
+          id: `trv-${Date.now()}-0`,
+          name: (extractedTraveler || travelerName || '').toUpperCase(),
+          ticketNo: (Array.isArray(extractedTickets) && extractedTickets[0]) || '',
+        },
+      ]);
+      setGroupSize(1);
+    }
+
+    if (extractedTripType) {
+      const lowerTrip = String(extractedTripType).toLowerCase();
+      if (lowerTrip.includes('one')) setTripType('One Way');
+      else if (lowerTrip.includes('multi')) setTripType('Multi-City');
+      else if (lowerTrip.includes('round')) setTripType('Round Trip');
+    }
+    if (extractedCabin) {
+      const lowerCabin = String(extractedCabin).toLowerCase();
+      if (lowerCabin.includes('first')) setCabinClass('First');
+      else if (lowerCabin.includes('business')) setCabinClass('Business');
+      else if (lowerCabin.includes('premium')) setCabinClass('Premium Economy');
+      else if (lowerCabin.includes('econ')) setCabinClass('Economy');
     }
 
     if (extractedSupplier) setSupplier(extractedSupplier);
     if (extractedReissueCat) setReissueCategory(extractedReissueCat);
 
+    const extractedCount = [
+      extractedPnr,
+      extractedTraveler,
+      extractedAirline,
+      extractedFlight,
+      extractedFlyDate,
+      Array.isArray(extractedTickets) && extractedTickets.length > 0 ? extractedTickets[0] : '',
+    ].filter(Boolean).length;
+
+    if (extractedCount === 0) {
+      setScanStatus({
+        type: 'error',
+        message: 'Ticket attached, but no readable flight or passenger fields were detected. Try a clearer image or fill details manually.',
+      });
+      return;
+    }
+
     setScanStatus({
       type: 'success',
       message: isGroup
-        ? `✨ AI Extraction Complete: Group booking detected with shared PNR (${extractedTickets?.length || extractedTravelersList?.length || 2} passengers)!`
-        : '✨ Air ticket AI extraction completed successfully! Flight and ticket details populated.'
+        ? `✨ AI Extraction Complete: Group booking detected with shared PNR ${extractedPnr || ''} (${extractedTickets?.length || extractedTravelersList?.length || 2} passengers)!`
+        : `✨ Air ticket extracted! ${extractedAirline || ''} ${extractedFlight || ''} | PNR: ${extractedPnr || 'N/A'} | Passenger: ${extractedTraveler || 'N/A'}`
     });
+  };
+
+  const extractTicketFromDataUrl = async (dataUrl: string, mimeType: string) => {
+    setIsScanningTicket(true);
+    setScanStatus(null);
+    try {
+      const response = await fetch('/api/parse-ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          image: dataUrl,
+          mimeType,
+        }),
+      });
+
+      const result = await safeParseJsonResponse(response);
+
+      if (response.ok && result.success && result.data) {
+        applyParsedTicketData(result.data);
+      } else {
+        setScanStatus({
+          type: 'error',
+          message: result.error || 'Ticket attached successfully. Could not extract details automatically — please verify fields manually.'
+        });
+      }
+    } catch (error: any) {
+      console.error('Air Ticket Parsing Error:', error);
+      setScanStatus({
+        type: 'error',
+        message: `Ticket document attached! AI extraction failed (${error?.message || 'network error'}). Please click Re-scan AI or verify details manually.`
+      });
+    } finally {
+      setIsScanningTicket(false);
+    }
   };
 
   const handleTicketFileUpload = async (file: File) => {
@@ -316,48 +422,19 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
 
     setTicketFileName(file.name);
     setScanStatus(null);
+    setIsScanningTicket(true);
 
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      const dataUrl = e.target?.result as string;
+    try {
+      const { dataUrl, mimeType } = await readAndOptimizeDocumentFile(file);
       setTicketAttachment(dataUrl);
-
-      // Call API to parse ticket with AI OCR
-      setIsScanningTicket(true);
-      try {
-        const response = await fetch('/api/parse-ticket', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            image: dataUrl,
-            mimeType: file.type || 'image/jpeg',
-          }),
-        });
-
-        const result = await response.json();
-
-        if (result.success && result.data) {
-          applyParsedTicketData(result.data);
-        } else {
-          setScanStatus({
-            type: 'error',
-            message: result.error || 'Ticket attached successfully. AI extraction unavailable or quota exceeded.'
-          });
-        }
-      } catch (error: any) {
-        console.error('Air Ticket Parsing Error:', error);
-        setScanStatus({
-          type: 'error',
-          message: 'Ticket document attached! AI processing error, please verify details manually.'
-        });
-      } finally {
-        setIsScanningTicket(false);
-      }
-    };
-
-    reader.readAsDataURL(file);
+      await extractTicketFromDataUrl(dataUrl, mimeType);
+    } catch (err: any) {
+      setIsScanningTicket(false);
+      setScanStatus({
+        type: 'error',
+        message: err?.message || 'Failed to read the selected ticket file.',
+      });
+    }
   };
 
   const handleScanTicketFromUrl = async () => {
@@ -383,9 +460,9 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
         body: JSON.stringify({ imageUrl: normalized }),
       });
 
-      const result = await response.json();
+      const result = await safeParseJsonResponse(response);
 
-      if (result.success && result.data) {
+      if (response.ok && result.success && result.data) {
         if (result.imageAttachment) {
           setTicketAttachment(result.imageAttachment);
           setTicketFileName(fileName);
@@ -413,7 +490,7 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
             reader.readAsDataURL(blob);
             setScanStatus({
               type: 'error',
-              message: 'Ticket document retrieved and attached from GitHub link! Please enter ticket details manually.'
+              message: result.error || 'Ticket document retrieved and attached from GitHub link! Please enter ticket details manually.'
             });
             return;
           }
@@ -691,6 +768,11 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
       ? groupTravelers.map(t => t.ticketNo.trim()).filter(Boolean)
       : (ticketsList.length > 0 ? ticketsList : [`1572${Math.floor(100000000 + Math.random() * 900000000)}`]);
 
+    const selectedSalesUser = assignableUsers.find((u) => u.uid === salesUserId) || (salesUserId === currentUser?.uid ? currentUser : undefined);
+    const parsedSalesCommission = salesCommissionInput !== '' && !isNaN(parseFloat(salesCommissionInput))
+      ? Math.max(0, Math.round(parseFloat(salesCommissionInput) * 100) / 100)
+      : undefined;
+
     if (editingTicket && onUpdateTicket) {
       const updatedTicket: TicketFollowup = {
         ...editingTicket,
@@ -746,11 +828,43 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
         paymentStatus: isPaidPaymentStatus(paymentStatus) ? 'Paid' : isPartialPaymentStatus(paymentStatus) ? 'Partially Paid' : paymentStatus === 'Unpaid' ? 'Unpaid' : 'Pending',
         currency: currency,
         branch: branch,
+        salesUserId: selectedSalesUser?.uid || undefined,
+        salesUserName: selectedSalesUser?.displayName || undefined,
+        salesCommissionAmount: selectedSalesUser ? parsedSalesCommission : undefined,
       };
       onUpdateTicket(updatedTicket);
+
+      if (onSaveCommission && currentUser && selectedSalesUser && parsedSalesCommission !== undefined && parsedSalesCommission > 0) {
+        const nowIso = new Date().toISOString();
+        const leadName = finalTravelers[0]?.name || groupName.trim() || customer.trim() || 'Air Ticket';
+        onSaveCommission({
+          id: `comm-tkt-${updatedTicket.id}`.slice(0, 128),
+          userId: selectedSalesUser.uid,
+          userEmail: selectedSalesUser.email,
+          userName: selectedSalesUser.displayName,
+          branch,
+          sourceType: 'ticket',
+          sourceId: updatedTicket.id,
+          reference: updatedTicket.pnr || finalTicketsArray[0] || updatedTicket.id,
+          customer: updatedTicket.customer,
+          description: `Air Ticket · ${leadName} (${routeStr})`,
+          saleAmount: finalSelling,
+          profitAmount: finalProfit,
+          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
+          commissionRate: selectedSalesUser.commissionRate,
+          commissionAmount: parsedSalesCommission,
+          currency,
+          status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
+          date: nowIso.split('T')[0],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          createdBy: currentUser.uid,
+        }, { preserveStatusIfExists: true });
+      }
     } else {
+      const newTicketId = branch === 'Dubai' ? `tkt-dubai-${Date.now()}` : `tkt-${Date.now()}`;
       const newTicket: TicketFollowup = {
-        id: branch === 'Dubai' ? `tkt-dubai-${Date.now()}` : `tkt-${Date.now()}`,
+        id: newTicketId,
         tickets: finalTicketsArray,
         newBooking: pnr || 'N/A',
         status: status,
@@ -810,9 +924,40 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
         costPerPax: finalCostPax,
         sellingPerPax: finalSellingPax,
         profitPerPax: finalProfitPax,
-        paymentStatus: isPaidPaymentStatus(paymentStatus) ? 'Paid' : isPartialPaymentStatus(paymentStatus) ? 'Partially Paid' : paymentStatus === 'Unpaid' ? 'Unpaid' : 'Pending'
+        paymentStatus: isPaidPaymentStatus(paymentStatus) ? 'Paid' : isPartialPaymentStatus(paymentStatus) ? 'Partially Paid' : paymentStatus === 'Unpaid' ? 'Unpaid' : 'Pending',
+        salesUserId: selectedSalesUser?.uid || undefined,
+        salesUserName: selectedSalesUser?.displayName || undefined,
+        salesCommissionAmount: selectedSalesUser ? parsedSalesCommission : undefined,
       };
       onAddTicket(newTicket);
+
+      if (onSaveCommission && currentUser && selectedSalesUser && parsedSalesCommission !== undefined && parsedSalesCommission > 0) {
+        const nowIso = new Date().toISOString();
+        const leadName = finalTravelers[0]?.name || groupName.trim() || customer.trim() || 'Air Ticket';
+        onSaveCommission({
+          id: `comm-tkt-${newTicket.id}`.slice(0, 128),
+          userId: selectedSalesUser.uid,
+          userEmail: selectedSalesUser.email,
+          userName: selectedSalesUser.displayName,
+          branch,
+          sourceType: 'ticket',
+          sourceId: newTicket.id,
+          reference: newTicket.pnr || finalTicketsArray[0] || newTicket.id,
+          customer: newTicket.customer,
+          description: `Air Ticket · ${leadName} (${routeStr})`,
+          saleAmount: finalSelling,
+          profitAmount: finalProfit,
+          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
+          commissionRate: selectedSalesUser.commissionRate,
+          commissionAmount: parsedSalesCommission,
+          currency,
+          status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
+          date: nowIso.split('T')[0],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          createdBy: currentUser.uid,
+        }, { preserveStatusIfExists: true });
+      }
     }
 
     onClose();
@@ -1274,6 +1419,22 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                 <div className="flex items-center space-x-2 shrink-0">
                   <button
                     type="button"
+                    onClick={() => {
+                      const mime = ticketAttachment.match(/^data:([^;]+);base64,/i)?.[1] || 'image/jpeg';
+                      extractTicketFromDataUrl(ticketAttachment, mime);
+                    }}
+                    disabled={isScanningTicket}
+                    className="px-2.5 py-1.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-black text-[11px] rounded-lg transition-colors flex items-center space-x-1 cursor-pointer"
+                  >
+                    {isScanningTicket ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    <span>{isScanningTicket ? 'Extracting...' : 'Re-scan AI'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => ticketFileInputRef.current?.click()}
                     disabled={isScanningTicket}
                     className="px-2.5 py-1.5 bg-blue-700/80 hover:bg-blue-600 text-white font-bold text-[11px] rounded-lg transition-colors flex items-center space-x-1 cursor-pointer"
@@ -1294,6 +1455,13 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
+              </div>
+            )}
+
+            {isScanningTicket && ticketAttachment && (
+              <div className="p-2.5 bg-blue-950/80 border border-amber-400/50 rounded-lg flex items-center space-x-2 text-amber-200 font-bold text-[11px] animate-pulse">
+                <Loader2 className="w-4 h-4 text-amber-300 animate-spin shrink-0" />
+                <span>Extracting flight, PNR, ticket numbers, passenger names & fares using AI OCR...</span>
               </div>
             )}
 
@@ -2068,6 +2236,94 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white text-xs placeholder:text-slate-500"
               />
             </div>
+
+            {/* Salesperson & Commission Attribution */}
+            {currentUser && (
+              <div className="pt-2.5 border-t border-slate-700/60 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-300 block mb-1 text-xs flex items-center gap-1">
+                    <Percent className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Salesperson (Commission Attribution)</span>
+                  </label>
+                  {currentUser.role === 'Admin' ? (
+                    <select
+                      value={salesUserId}
+                      onChange={(e) => {
+                        const uid = e.target.value;
+                        setSalesUserId(uid);
+                        const u = assignableUsers.find((usr) => usr.uid === uid);
+                        if (u && u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0) {
+                          const calc = calculateCommissionAmount(
+                            u.commissionBasis,
+                            u.commissionRate,
+                            computedFinancials.totalSelling,
+                            computedFinancials.profit
+                          );
+                          setSalesCommissionInput(String(calc));
+                        } else if (!uid) {
+                          setSalesCommissionInput('');
+                        }
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-semibold text-white text-xs cursor-pointer"
+                    >
+                      <option value="">No Sales Commission</option>
+                      {assignableUsers.map((u) => (
+                        <option key={u.uid} value={u.uid}>
+                          {u.displayName} ({u.role})
+                          {u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0
+                            ? ` · ${u.commissionRate}${u.commissionBasis === 'fixed' ? ` ${u.commissionCurrency || ''}` : '%'}`
+                            : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (salesUserId) {
+                          setSalesUserId('');
+                          setSalesCommissionInput('');
+                        } else {
+                          setSalesUserId(currentUser.uid);
+                          if (currentUser.commissionBasis && currentUser.commissionBasis !== 'none' && (currentUser.commissionRate || 0) > 0) {
+                            const calc = calculateCommissionAmount(
+                              currentUser.commissionBasis,
+                              currentUser.commissionRate,
+                              computedFinancials.totalSelling,
+                              computedFinancials.profit
+                            );
+                            setSalesCommissionInput(String(calc));
+                          }
+                        }
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border text-left cursor-pointer ${
+                        salesUserId
+                          ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {salesUserId ? `✓ Attributed to ${currentUser.displayName}` : `+ Log my commission (${currentUser.displayName})`}
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-300 block mb-1 text-xs">
+                    Commission Amount ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    disabled={!salesUserId}
+                    value={salesCommissionInput}
+                    onChange={(e) => setSalesCommissionInput(e.target.value)}
+                    placeholder={salesUserId ? '0.00' : 'Select salesperson first'}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-mono font-bold text-emerald-300 text-xs disabled:opacity-50"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {duplicateMatch && (

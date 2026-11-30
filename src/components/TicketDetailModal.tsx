@@ -4,12 +4,15 @@ import {
   X, User, Truck, Calendar, Ticket, DollarSign, Clock, 
   CheckCircle2, Info, Plane, Eye, EyeOff, Edit3, Check, Printer, MapPin, Luggage, Save, Trash2,
   Paperclip, FileText, ExternalLink, Users, FileCheck, PlaneTakeoff, PlaneLanding, Repeat, ArrowRight,
-  TrendingUp, TrendingDown, Calculator
+  TrendingUp, TrendingDown, Calculator, ScanLine
 } from 'lucide-react';
 import { formatLKR } from '../utils/helpers';
 import { normalizeToFullDate } from '../utils/imageUrlHelpers';
 import { TicketLetterheadPrint } from './TicketLetterheadPrint';
+import { PrintPreviewDiagnosticModal } from './PrintPreviewDiagnosticModal';
 import { isPaidPaymentStatus, isPartialPaymentStatus, isUnpaidPaymentStatus } from '../utils/paymentUtils';
+import { printElementById, downloadTicketGroupPdf } from '../utils/printHelper';
+import { Download } from 'lucide-react';
 
 interface TicketDetailModalProps {
   ticket: TicketFollowup | null;
@@ -34,6 +37,8 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const [hideCustomer, setHideCustomer] = useState(ticket?.hideCustomer ?? false);
   const [hideSupplier, setHideSupplier] = useState(ticket?.hideSupplier ?? true);
   const [hideRefundable, setHideRefundable] = useState(ticket?.hideRefundable ?? false);
+  const [printAsGroupInvoice, setPrintAsGroupInvoice] = useState<boolean>(Boolean(ticket?.isGroupBooking));
+  const [isDiagnosticPreviewOpen, setIsDiagnosticPreviewOpen] = useState<boolean>(false);
 
   const [isEditingReason, setIsEditingReason] = useState(false);
   const [refundReasonText, setRefundReasonText] = useState(ticket?.refundReason || '');
@@ -58,6 +63,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       setHideCustomer(ticket.hideCustomer ?? false);
       setHideSupplier(ticket.hideSupplier ?? true);
       setHideRefundable(ticket.hideRefundable ?? false);
+      setPrintAsGroupInvoice(Boolean(ticket.isGroupBooking));
       setRefundReasonText(ticket.refundReason || '');
       setEditAirline(ticket.airline || 'SriLankan Airlines');
       setEditFlightNo(ticket.flightNo || 'UL 225');
@@ -85,61 +91,24 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   };
 
   const handlePrint = () => {
-    window.print();
-  };
-
-  const handleOpenPrintWindow = () => {
-    const letterheadEl = document.getElementById('printable-letterhead');
-    if (!letterheadEl) {
-      window.print();
+    const title = `SeagullGlobal-Ticket-${ticket.pnr || 'Invoice'}`;
+    if (activeTab !== 'letterhead') {
+      setActiveTab('letterhead');
+      setTimeout(() => {
+        printElementById('printable-letterhead', title);
+      }, 120);
       return;
     }
+    printElementById('printable-letterhead', title);
+  };
 
-    const printWin = window.open('', '_blank', 'width=950,height=1100');
-    if (printWin) {
-      // Safely clone without corrupting overflow-hidden or other compounds
-      const cleanHtml = letterheadEl.outerHTML.replace(/\bhidden\b/g, '').replace(/\bprint:block\b/g, '');
-
-      printWin.document.write(`
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <meta charset="utf-8" />
-            <title>SEAGULL GLOBAL - Air Ticket ${ticket.pnr || ''}</title>
-            <script src="https://cdn.tailwindcss.com"></script>
-            <style>
-              @media print {
-                @page { size: A4 portrait; margin: 6mm 8mm 6mm 8mm; }
-                html, body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; margin: 0 !important; padding: 0 !important; height: 100% !important; overflow: hidden !important; }
-                .no-print { display: none !important; }
-                #printable-letterhead { page-break-inside: avoid !important; break-inside: avoid !important; box-shadow: none !important; border: none !important; }
-              }
-              body { 
-                font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; 
-                background: #f1f5f9; 
-                padding: 10px; 
-                margin: 0; 
-                display: flex; 
-                justify-content: center; 
-              }
-            </style>
-          </head>
-          <body>
-            <div style="width: 100%; max-width: 860px;">
-              ${cleanHtml}
-            </div>
-            <script>
-              setTimeout(() => {
-                window.print();
-              }, 700);
-            </script>
-          </body>
-        </html>
-      `);
-      printWin.document.close();
-    } else {
-      window.print();
-    }
+  const handleDownloadPdf = () => {
+    downloadTicketGroupPdf({
+      ticket,
+      printAsGroupInvoice,
+      hideRefundable,
+      companyProfile,
+    });
   };
   const handleSaveFlightDetails = () => {
     setIsEditingFlight(false);
@@ -189,10 +158,10 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-[#F8FAFC] w-full max-w-5xl rounded-xl shadow-2xl border border-slate-200 overflow-hidden relative max-h-[92vh] flex flex-col my-auto">
+      <div className="bg-[#F8FAFC] w-full max-w-5xl rounded-xl shadow-2xl border border-slate-200 overflow-hidden print:overflow-visible relative max-h-[92vh] print:max-h-none flex flex-col my-auto print:border-0 print:shadow-none">
         
         {/* Modal Top Close Bar */}
-        <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between border-b border-slate-800 shrink-0">
+        <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between border-b border-slate-800 shrink-0 print:hidden">
           <div className="flex items-center space-x-3">
             <span className="text-xs font-semibold px-2 py-0.5 rounded bg-blue-600/30 text-blue-300 border border-blue-500/30 font-mono">
               PNR: {ticket.pnr}
@@ -272,18 +241,18 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
             <button
               onClick={handlePrint}
               className="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded transition-colors text-xs font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
-              title="Print Official Letterhead Ticket"
+              title="Print Official Letterhead / Group Invoice"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print Letterhead</span>
+              <span>{ticket.isGroupBooking ? 'Print Group Invoice' : 'Print Letterhead'}</span>
             </button>
             <button
-              onClick={handleOpenPrintWindow}
+              onClick={handleDownloadPdf}
               className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded transition-colors text-xs font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
-              title="Open in new window to print or save PDF"
+              title="Download multi-page PDF invoice"
             >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Open Print Tab</span>
+              <Download className="w-3.5 h-3.5" />
+              <span>Download PDF</span>
             </button>
             <button
               onClick={onClose}
@@ -295,56 +264,115 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         </div>
 
         {/* Modal Scrollable Body */}
-        <div className="p-4 sm:p-6 space-y-5 overflow-y-auto">
-
-          {/* HIDDEN PRINT CONTAINER (ALWAYS RENDERED FOR WINDOW.PRINT) */}
-          <div className="hidden print:block">
-            <TicketLetterheadPrint 
-              ticket={ticket} 
-              hideCustomer={hideCustomer} 
-              hideSupplier={hideSupplier} 
-              hideRefundable={hideRefundable} 
-              companyProfile={companyProfile}
-            />
-          </div>
+        <div className="p-4 sm:p-6 space-y-5 overflow-y-auto print:overflow-visible">
 
           {activeTab === 'letterhead' ? (
             /* LETTERHEAD PREVIEW MODE */
             <div className="space-y-4">
-              <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3 rounded-xl flex items-center justify-between text-xs font-medium">
-                <div className="flex items-center space-x-2">
-                  <Printer className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>
-                    <strong>Official Letterhead Preview Mode:</strong> This matches the official <strong>Seagull Global</strong> letterhead format for printing or saving as PDF.
-                  </span>
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs font-medium print:hidden">
+                <div className="space-y-1.5">
+                  <div className="flex items-center space-x-2">
+                    <Printer className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      <strong>Official Letterhead &amp; Group Invoice Preview:</strong> Toggle between full Group/Booking Invoice (with Total Selling Price) or Itinerary Only.
+                    </span>
+                  </div>
+                  <div className="inline-flex items-center gap-1 bg-white border border-amber-300 rounded-lg p-1">
+                    <button
+                      type="button"
+                      onClick={() => setPrintAsGroupInvoice(true)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        printAsGroupInvoice ? 'bg-indigo-700 text-white shadow-2xs' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {ticket.isGroupBooking ? `Group Invoice (${ticket.groupSize || ticket.travelers?.length || 1} Pax)` : 'Show Invoice & Total Selling Price'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintAsGroupInvoice(false)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        !printAsGroupInvoice ? 'bg-slate-800 text-white shadow-2xs' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Itinerary Only (No Prices)
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
+                    type="button"
+                    onClick={() => setIsDiagnosticPreviewOpen(true)}
+                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    title="Open isolated Diagnostic Print-Preview mode to verify layout and structure before printing"
+                  >
+                    <ScanLine className="w-3.5 h-3.5 text-blue-300" />
+                    <span>Diagnostic Preview</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handlePrint}
                     className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-lg text-xs transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Print Letterhead</span>
+                    <span>{printAsGroupInvoice ? 'Print Group Invoice' : 'Print Letterhead'}</span>
                   </button>
                   <button
-                    onClick={handleOpenPrintWindow}
+                    type="button"
+                    onClick={handleDownloadPdf}
                     className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-lg text-xs transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Open Print Tab</span>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download PDF</span>
                   </button>
                 </div>
               </div>
 
-              <div className="bg-slate-200 p-4 sm:p-6 rounded-2xl overflow-x-auto shadow-inner">
-                <TicketLetterheadPrint 
-                  ticket={ticket} 
-                  hideCustomer={hideCustomer} 
-                  hideSupplier={hideSupplier} 
-                  hideRefundable={hideRefundable} 
-                  companyProfile={companyProfile}
-                />
-              </div>
+              {isDiagnosticPreviewOpen ? (
+                <PrintPreviewDiagnosticModal
+                  isOpen={isDiagnosticPreviewOpen}
+                  onClose={() => setIsDiagnosticPreviewOpen(false)}
+                  documentType="ticket"
+                  targetElementId="printable-letterhead"
+                  title={
+                    printAsGroupInvoice
+                      ? ticket.isGroupBooking
+                        ? `Group Ticket Invoice (${ticket.groupSize || ticket.travelers?.length || 1} Pax)`
+                        : 'Flight Invoice & Confirmed Reservation'
+                      : 'Official Flight Itinerary Letterhead'
+                  }
+                  subtitle={`PNR: ${ticket.pnr || 'N/A'} · ${ticket.customer || 'Direct Customer'}`}
+                  isGroupMode={printAsGroupInvoice}
+                  groupModeLabel={
+                    ticket.isGroupBooking
+                      ? `Group Invoice (${ticket.groupSize || ticket.travelers?.length || 1} Pax)`
+                      : 'Show Invoice & Total'
+                  }
+                  singleModeLabel="Itinerary Only (No Prices)"
+                  onToggleGroupMode={setPrintAsGroupInvoice}
+                  onPrint={handlePrint}
+                  onDownloadPdf={handleDownloadPdf}
+                >
+                  <TicketLetterheadPrint
+                    ticket={ticket}
+                    hideCustomer={hideCustomer}
+                    hideSupplier={hideSupplier}
+                    hideRefundable={hideRefundable}
+                    printAsGroupInvoice={printAsGroupInvoice}
+                    companyProfile={companyProfile}
+                  />
+                </PrintPreviewDiagnosticModal>
+              ) : (
+                <div className="bg-slate-200 print:bg-white p-4 sm:p-6 print:p-0 rounded-2xl overflow-x-auto print:overflow-visible shadow-inner">
+                  <TicketLetterheadPrint 
+                    ticket={ticket} 
+                    hideCustomer={hideCustomer} 
+                    hideSupplier={hideSupplier} 
+                    hideRefundable={hideRefundable} 
+                    printAsGroupInvoice={printAsGroupInvoice}
+                    companyProfile={companyProfile}
+                  />
+                </div>
+              )}
             </div>
           ) : (
             /* REGULAR TICKET DETAILS MODE */

@@ -3,14 +3,18 @@ import {
   doc,
   setDoc,
   getDoc,
+  getDocFromCache,
   deleteDoc,
   onSnapshot,
   getDocs,
   writeBatch,
-  updateDoc
+  updateDoc,
+  query,
+  where
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, auth } from './firebase';
+import { safeGetItem, safeSetItem } from '../utils/safeStorage';
 import {
   TicketFollowup,
   VisaFollowup,
@@ -22,7 +26,10 @@ import {
   UserInvite,
   UserRole,
   UserBranchAccess,
-  UserAccountStatus
+  UserAccountStatus,
+  CommissionBasis,
+  CommissionStatus,
+  SalesCommission
 } from '../types';
 
 const TICKETS_COLLECTION = 'tickets';
@@ -32,6 +39,7 @@ const EXPENSES_COLLECTION = 'expenses';
 const SETTINGS_COLLECTION = 'settings';
 const USERS_COLLECTION = 'users';
 const USER_INVITES_COLLECTION = 'userInvites';
+const SALES_COMMISSIONS_COLLECTION = 'salesCommissions';
 const COMPANY_PROFILE_DOC = 'companyProfile';
 const SYSTEM_INIT_DOC = 'systemInit';
 
@@ -259,6 +267,63 @@ export function subscribeToAllUserInvites(
   });
 }
 
+// --- Sales Commissions ---
+export function subscribeToUserSalesCommissions(
+  uid: string,
+  onUpdate: (commissions: SalesCommission[]) => void,
+  onError?: (err: Error) => void
+) {
+  const q = query(collection(db, SALES_COMMISSIONS_COLLECTION), where('userId', '==', uid));
+  return onSnapshot(q, (snapshot) => {
+    const list: SalesCommission[] = [];
+    snapshot.forEach((docSnap) => {
+      list.push(docSnap.data() as SalesCommission);
+    });
+    list.sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
+    onUpdate(list);
+  }, (error) => {
+    logFirestoreSnapshotError(error, OperationType.LIST, `${SALES_COMMISSIONS_COLLECTION}?userId=${uid}`);
+    if (onError) onError(error);
+  });
+}
+
+export function subscribeToAllSalesCommissions(
+  onUpdate: (commissions: SalesCommission[]) => void,
+  onError?: (err: Error) => void
+) {
+  return onSnapshot(collection(db, SALES_COMMISSIONS_COLLECTION), (snapshot) => {
+    const list: SalesCommission[] = [];
+    snapshot.forEach((docSnap) => {
+      list.push(docSnap.data() as SalesCommission);
+    });
+    list.sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
+    onUpdate(list);
+  }, (error) => {
+    logFirestoreSnapshotError(error, OperationType.LIST, SALES_COMMISSIONS_COLLECTION);
+    if (onError) onError(error);
+  });
+}
+
+export function calculateCommissionAmount(
+  basis: CommissionBasis | undefined,
+  rate: number | undefined,
+  saleAmount: number = 0,
+  profitAmount: number = 0
+): number {
+  const numericRate = Number(rate) || 0;
+  if (!basis || basis === 'none' || numericRate <= 0) return 0;
+  if (basis === 'fixed') return Math.max(0, Math.round(numericRate * 100) / 100);
+  if (basis === 'sales_percent') {
+    const base = Math.max(0, Number(saleAmount) || 0);
+    return Math.max(0, Math.round((base * numericRate) / 100 * 100) / 100);
+  }
+  if (basis === 'profit_percent') {
+    const base = Math.max(0, Number(profitAmount) || 0);
+    return Math.max(0, Math.round((base * numericRate) / 100 * 100) / 100);
+  }
+  return 0;
+}
+
 export interface RegistrationFormData {
   displayName: string;
   phone?: string;
@@ -266,8 +331,21 @@ export interface RegistrationFormData {
   branchAccess: UserBranchAccess;
 }
 
+export function isQuotaExceededError(error: unknown): boolean {
+  const raw = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    raw.includes('quota exceeded') ||
+    raw.includes('resource-exhausted') ||
+    raw.includes('free daily read units') ||
+    raw.includes('quota metric')
+  );
+}
+
 export function formatReadableFirestoreError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
+  if (isQuotaExceededError(error)) {
+    return 'Daily Firestore free-tier read quota has been reached. Quota resets automatically tomorrow, or you can upgrade the database in Firebase Console.';
+  }
   try {
     const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
     if (parsed && typeof parsed.error === 'string') {
@@ -304,12 +382,50 @@ export async function ensureOrCreateUserAccount(
     throw new Error('Your Google email address is not verified. Please verify your email or use a standard verified Google account.');
   }
 
+  const userCacheKey = `tf_cached_user_${user.uid}`;
+
   try {
     const userRef = doc(db, USERS_COLLECTION, user.uid);
-    const existingSnap = await getDoc(userRef);
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(userRef);
+    } catch (readErr) {
+      if (isQuotaExceededError(readErr)) {
+        try {
+          const cachedSnap = await getDocFromCache(userRef);
+          if (cachedSnap.exists()) {
+            const cachedAccount = cachedSnap.data() as UserAccount;
+            safeSetItem(userCacheKey, cachedAccount);
+            return cachedAccount;
+          }
+        } catch {
+          // Ignore cache miss
+        }
+        const localCached = safeGetItem<UserAccount | null>(userCacheKey, null);
+        if (localCached && localCached.uid === user.uid) {
+          return localCached;
+        }
+        if (email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+          const now = new Date().toISOString();
+          return {
+            uid: user.uid,
+            email,
+            displayName: (user.displayName || 'Admin').slice(0, 120),
+            role: 'Admin',
+            branchAccess: 'All',
+            status: 'Active',
+            createdAt: now,
+            updatedAt: now,
+            createdBy: user.uid,
+          };
+        }
+      }
+      throw readErr;
+    }
 
     if (existingSnap.exists()) {
       const existingAccount = existingSnap.data() as UserAccount;
+      safeSetItem(userCacheKey, existingAccount);
       if (existingAccount.status === 'Pending' && registrationData?.displayName?.trim()) {
         const now = new Date().toISOString();
         const updatedFields = {
@@ -319,7 +435,9 @@ export async function ensureOrCreateUserAccount(
           updatedAt: now,
         };
         await updateDoc(userRef, updatedFields);
-        return { ...existingAccount, ...updatedFields };
+        const merged = { ...existingAccount, ...updatedFields };
+        safeSetItem(userCacheKey, merged);
+        return merged;
       }
       return existingAccount;
     }
@@ -362,6 +480,9 @@ export async function ensureOrCreateUserAccount(
         branchAccess: pendingInvite.branchAccess,
         status: 'Active',
         inviteId: pendingInvite.id,
+        ...(pendingInvite.commissionBasis ? { commissionBasis: pendingInvite.commissionBasis } : {}),
+        ...(pendingInvite.commissionRate !== undefined ? { commissionRate: pendingInvite.commissionRate } : {}),
+        ...(pendingInvite.commissionCurrency ? { commissionCurrency: pendingInvite.commissionCurrency } : {}),
         createdAt: now,
         updatedAt: now,
         createdBy: pendingInvite.createdBy,
@@ -371,6 +492,7 @@ export async function ensureOrCreateUserAccount(
       batch.set(userRef, newAccount);
       batch.update(inviteRef, { status: 'Claimed', updatedAt: now });
       await batch.commit();
+      safeSetItem(userCacheKey, newAccount);
       return newAccount;
     }
 
@@ -390,6 +512,7 @@ export async function ensureOrCreateUserAccount(
     });
 
     await setDoc(userRef, newAccount);
+    safeSetItem(userCacheKey, newAccount);
     return newAccount;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -403,6 +526,9 @@ export async function createUserAccountInvite(params: {
   jobTitle?: string;
   role: UserRole;
   branchAccess: UserBranchAccess;
+  commissionBasis?: CommissionBasis;
+  commissionRate?: number;
+  commissionCurrency?: string;
   createdByUid: string;
 }): Promise<UserInvite> {
   const email = params.email.trim().toLowerCase().slice(0, 254);
@@ -433,6 +559,13 @@ export async function createUserAccountInvite(params: {
       role: params.role,
       branchAccess: params.branchAccess,
       status: 'Pending',
+      ...(params.commissionBasis ? { commissionBasis: params.commissionBasis } : {}),
+      ...(params.commissionRate !== undefined && !isNaN(params.commissionRate)
+        ? { commissionRate: Math.max(0, Number(params.commissionRate)) }
+        : {}),
+      ...(params.commissionCurrency?.trim()
+        ? { commissionCurrency: params.commissionCurrency.trim().slice(0, 16) }
+        : {}),
       createdAt: existingCreatedAt,
       updatedAt: now,
       createdBy: existingCreatedBy,
@@ -454,6 +587,9 @@ export async function updateUserAccountByAdmin(
     role?: UserRole;
     branchAccess?: UserBranchAccess;
     status?: UserAccountStatus;
+    commissionBasis?: CommissionBasis;
+    commissionRate?: number;
+    commissionCurrency?: string;
   }
 ) {
   const path = `${USERS_COLLECTION}/${uid}`;
@@ -467,6 +603,13 @@ export async function updateUserAccountByAdmin(
     if (updates.role !== undefined) payload.role = updates.role;
     if (updates.branchAccess !== undefined) payload.branchAccess = updates.branchAccess;
     if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.commissionBasis !== undefined) payload.commissionBasis = updates.commissionBasis;
+    if (updates.commissionRate !== undefined && !isNaN(updates.commissionRate)) {
+      payload.commissionRate = Math.max(0, Number(updates.commissionRate));
+    }
+    if (updates.commissionCurrency !== undefined) {
+      payload.commissionCurrency = updates.commissionCurrency.trim().slice(0, 16);
+    }
 
     await updateDoc(doc(db, USERS_COLLECTION, uid), payload);
   } catch (error) {
@@ -594,15 +737,75 @@ export async function saveCompanyProfileToFirestore(profile: CompanyProfile) {
   }
 }
 
-// Ensure database is initialized without demo data
+export async function saveSalesCommissionToFirestore(
+  commission: SalesCommission,
+  options?: { preserveStatusIfExists?: boolean; isAdmin?: boolean }
+) {
+  const path = `${SALES_COMMISSIONS_COLLECTION}/${commission.id}`;
+  try {
+    const docRef = doc(db, SALES_COMMISSIONS_COLLECTION, commission.id);
+    let payload: SalesCommission = { ...commission };
+    try {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Partial<SalesCommission>;
+        if (!options?.isAdmin && existingData.status && existingData.status !== 'Pending') {
+          // Non-admin booking edit should not fail on already Approved/Paid commissions
+          return;
+        }
+        payload = {
+          ...commission,
+          createdAt: existingData.createdAt || commission.createdAt,
+          createdBy: existingData.createdBy || commission.createdBy,
+          status:
+            options?.preserveStatusIfExists && existingData.status
+              ? existingData.status
+              : commission.status,
+        };
+      }
+    } catch {
+      // Proceed if pre-read is unavailable (e.g. non-existent doc where get requires resource check)
+    }
+    await setDoc(docRef, cleanUndefined(payload), { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateSalesCommissionStatus(id: string, status: CommissionStatus) {
+  const path = `${SALES_COMMISSIONS_COLLECTION}/${id}`;
+  try {
+    await updateDoc(doc(db, SALES_COMMISSIONS_COLLECTION, id), {
+      status,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSalesCommissionFromFirestore(id: string) {
+  const path = `${SALES_COMMISSIONS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, SALES_COMMISSIONS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// Ensure database is initialized without demo data (skipped once cached locally)
 export async function checkAndSeedInitialDataIfNeeded(
   _initialTickets: TicketFollowup[],
   _initialVisas: VisaFollowup[],
   _initialComments: ActivityComment[]
 ) {
+  if (safeGetItem<boolean>('tf_system_init_done', false)) {
+    return;
+  }
   try {
     const initRef = doc(db, SETTINGS_COLLECTION, SYSTEM_INIT_DOC);
     await setDoc(initRef, { initialized: true, timestamp: new Date().toISOString() }, { merge: true });
+    safeSetItem('tf_system_init_done', true);
   } catch (error) {
     console.error("Error setting system init:", error);
   }

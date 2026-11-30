@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import fsPromises from "fs/promises";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 
 async function startServer() {
   const app = express();
@@ -16,10 +16,14 @@ async function startServer() {
   const getAI = () => {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      console.warn("GEMINI_API_KEY is not defined in server environment.");
+      const configErr: any = new Error(
+        "Gemini API key is not configured on the server. Please check GEMINI_API_KEY in Settings > Secrets."
+      );
+      configErr.statusCode = 500;
+      throw configErr;
     }
     return new GoogleGenAI({
-      apiKey: apiKey || "",
+      apiKey,
       httpOptions: {
         headers: {
           "User-Agent": "aistudio-build",
@@ -28,47 +32,167 @@ async function startServer() {
     });
   };
 
-  // Helper to run GenAI generation with fallback models and quota protection
+  // Helper to extract base64 payload and reliably detect MIME type (handles empty browser file.type or PDFs)
+  const extractBase64AndMime = (
+    imageStr: string,
+    providedMime?: string
+  ): { cleanBase64: string; finalMimeType: string } => {
+    const dataUrlMatch = imageStr.match(/^data:([^;]+);base64,/i);
+    const detectedMime = dataUrlMatch?.[1]?.trim().toLowerCase() || "";
+    let finalMimeType =
+      detectedMime && detectedMime !== "application/octet-stream"
+        ? detectedMime
+        : (providedMime || "").trim().toLowerCase();
+
+    const cleanBase64 = imageStr.replace(/^data:[^;]+;base64,/i, "").trim();
+
+    if (!finalMimeType || finalMimeType === "application/octet-stream") {
+      if (cleanBase64.startsWith("JVBERi0")) finalMimeType = "application/pdf";
+      else if (cleanBase64.startsWith("iVBORw0KGgo")) finalMimeType = "image/png";
+      else if (cleanBase64.startsWith("UklGR")) finalMimeType = "image/webp";
+      else finalMimeType = "image/jpeg";
+    }
+    if (finalMimeType === "image/jpg") finalMimeType = "image/jpeg";
+
+    return { cleanBase64, finalMimeType };
+  };
+
+  // Helper to safely parse JSON returned by Gemini (strips markdown fences if present)
+  const safeParseModelJson = (rawText?: string): any => {
+    const text = (rawText || "").trim();
+    if (!text) return {};
+    const stripped = text
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    try {
+      return JSON.parse(stripped);
+    } catch {
+      const firstBrace = stripped.indexOf("{");
+      const lastBrace = stripped.lastIndexOf("}");
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        return JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
+      }
+      throw new Error("AI returned an unreadable format. Please try uploading a clearer document image.");
+    }
+  };
+
+  // Helper to format Gemini upstream errors clearly for the frontend
+  const classifyGeminiError = (
+    error: any,
+    fallbackMessage: string,
+    hasDocument: boolean = true
+  ) => {
+    let rawMsg = String(error?.message || error || "");
+    // Unwrap JSON error payloads thrown by @google/genai SDK
+    if (rawMsg.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(rawMsg);
+        if (parsed?.error?.message) {
+          rawMsg = parsed.error.message;
+        }
+      } catch {
+        // keep rawMsg
+      }
+    }
+
+    const errStr = `${rawMsg} ${String(error || "")}`;
+    const status = error?.status || error?.statusCode;
+    const isQuota =
+      status === 429 ||
+      errStr.includes("429") ||
+      errStr.includes("RESOURCE_EXHAUSTED") ||
+      errStr.toLowerCase().includes("quota");
+    const isUnavailable =
+      status === 503 ||
+      errStr.includes("503") ||
+      errStr.includes("UNAVAILABLE") ||
+      errStr.toLowerCase().includes("high demand") ||
+      errStr.toLowerCase().includes("overloaded");
+    const isAuthError =
+      status === 401 ||
+      status === 403 ||
+      errStr.includes("PERMISSION_DENIED") ||
+      errStr.includes("API_KEY_INVALID") ||
+      errStr.includes("API key not valid");
+
+    if (isQuota) {
+      return {
+        statusCode: 429,
+        isQuotaExceeded: true,
+        message: hasDocument
+          ? "AI API rate limit / quota reached. Document attached! Please retry shortly or verify billing/quota in Settings > Secrets."
+          : "AI API rate limit / quota reached. Please retry shortly or verify on ICP portal directly.",
+      };
+    }
+    if (isUnavailable) {
+      return {
+        statusCode: 503,
+        isQuotaExceeded: false,
+        message: hasDocument
+          ? "AI service is temporarily busy (high demand). Your document is attached — please click Extract / Re-scan AI in a few seconds, or fill details manually."
+          : "AI service is temporarily busy (high demand). Please retry verification in a few seconds.",
+      };
+    }
+    if (isAuthError) {
+      return {
+        statusCode: 403,
+        isQuotaExceeded: false,
+        message:
+          "Gemini API key is invalid or lacks permission. Please verify GEMINI_API_KEY in Settings > Secrets.",
+      };
+    }
+    return {
+      statusCode: 500,
+      isQuotaExceeded: false,
+      message: rawMsg || fallbackMessage,
+    };
+  };
+
+  // Helper to run GenAI generation with active supported models and exponential backoff
   const generateWithFallback = async (ai: GoogleGenAI, requestConfig: any) => {
-    const models = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview"];
+    const models = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
     let lastError: any = null;
 
     for (const model of models) {
-      try {
-        const response = await ai.models.generateContent({
-          ...requestConfig,
-          model,
-        });
-        return response;
-      } catch (err: any) {
-        lastError = err;
-        const errStr = String(err?.message || err);
-        const isRetryable = 
-          errStr.includes("429") || 
-          errStr.includes("503") || 
-          errStr.includes("500") || 
-          errStr.includes("502") || 
-          errStr.includes("504") || 
-          errStr.includes("UNAVAILABLE") || 
-          errStr.includes("high demand") || 
-          errStr.includes("demand") || 
-          errStr.includes("overloaded") || 
-          errStr.includes("RESOURCE_EXHAUSTED") || 
-          errStr.includes("quota") || 
-          errStr.includes("Quota") ||
-          errStr.includes("404") ||
-          errStr.includes("NOT_FOUND") ||
-          errStr.includes("no longer available") ||
-          errStr.includes("deprecated");
-        
-        console.warn(`Model ${model} failed (${errStr}). Trying next model...`);
-        if (!isRetryable) {
-          throw err;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const response = await ai.models.generateContent({
+            ...requestConfig,
+            model,
+          });
+          return response;
+        } catch (err: any) {
+          lastError = err;
+          const errStr = String(err?.message || err);
+          const isRetryable =
+            errStr.includes("429") ||
+            errStr.includes("503") ||
+            errStr.includes("500") ||
+            errStr.includes("502") ||
+            errStr.includes("504") ||
+            errStr.includes("UNAVAILABLE") ||
+            errStr.includes("high demand") ||
+            errStr.includes("overloaded") ||
+            errStr.includes("RESOURCE_EXHAUSTED") ||
+            errStr.toLowerCase().includes("quota") ||
+            errStr.includes("404") ||
+            errStr.includes("NOT_FOUND");
+
+          console.warn(`Model ${model} attempt ${attempt + 1} failed (${errStr}).`);
+          if (!isRetryable) {
+            throw err;
+          }
+          // Don't retry same model on 404 NOT_FOUND; move to next model immediately
+          if (errStr.includes("404") || errStr.includes("NOT_FOUND")) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 500 : 250));
         }
       }
     }
 
-    throw lastError || new Error("AI service unavailable across models.");
+    throw lastError || new Error("AI service unavailable across configured models.");
   };
 
   // Helper to normalize any GitHub URL or direct link to a raw download URL
@@ -362,9 +486,10 @@ async function startServer() {
         finalMimeType = fetched.mimeType;
         resolvedDataUrl = fetched.dataUrl;
       } else if (image) {
-        cleanBase64 = image.replace(/^data:[^;]+;base64,/, "");
-        finalMimeType = mimeType || "image/jpeg";
-        resolvedDataUrl = image;
+        const extracted = extractBase64AndMime(image, mimeType);
+        cleanBase64 = extracted.cleanBase64;
+        finalMimeType = extracted.finalMimeType;
+        resolvedDataUrl = image.startsWith("data:") ? image : `data:${finalMimeType};base64,${cleanBase64}`;
       }
 
       const ai = getAI();
@@ -410,6 +535,7 @@ Format all dates strictly as DD/MM/YYYY. If any field is not visible or unreadab
           ],
         },
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -432,8 +558,7 @@ Format all dates strictly as DD/MM/YYYY. If any field is not visible or unreadab
         },
       });
 
-      const text = response.text || "{}";
-      const parsedData = JSON.parse(text);
+      const parsedData = safeParseModelJson(response.text);
 
       // Ensure full dates with 4-digit year across all extracted date fields
       if (parsedData.expiryDate) parsedData.expiryDate = normalizeToFullDateServer(parsedData.expiryDate);
@@ -448,15 +573,12 @@ Format all dates strictly as DD/MM/YYYY. If any field is not visible or unreadab
       });
     } catch (error: any) {
       console.error("Passport Parsing Error:", error);
-      const errStr = String(error?.message || error);
-      const isQuota = errStr.includes("429") || errStr.includes("RESOURCE_EXHAUSTED") || errStr.includes("quota") || errStr.includes("Quota");
-      res.status(isQuota ? 429 : 500).json({
+      const classified = classifyGeminiError(error, "Failed to process passport document image");
+      res.status(classified.statusCode).json({
         success: false,
-        isQuotaExceeded: isQuota,
+        isQuotaExceeded: classified.isQuotaExceeded,
         imageAttachment: resolvedDataUrl || undefined,
-        error: isQuota
-          ? "AI daily API rate limit / quota reached. Passport image attached! Please fill in details manually."
-          : (error.message || "Failed to process passport document image"),
+        error: classified.message,
       });
     }
   });
@@ -479,9 +601,10 @@ Format all dates strictly as DD/MM/YYYY. If any field is not visible or unreadab
         finalMimeType = fetched.mimeType;
         resolvedDataUrl = fetched.dataUrl;
       } else if (image) {
-        cleanBase64 = image.replace(/^data:[^;]+;base64,/, "");
-        finalMimeType = mimeType || "image/jpeg";
-        resolvedDataUrl = image;
+        const extracted = extractBase64AndMime(image, mimeType);
+        cleanBase64 = extracted.cleanBase64;
+        finalMimeType = extracted.finalMimeType;
+        resolvedDataUrl = image.startsWith("data:") ? image : `data:${finalMimeType};base64,${cleanBase64}`;
       }
 
       const ai = getAI();
@@ -533,6 +656,7 @@ Format dates strictly as DD/MM/YYYY. If any field is missing or unreadable, retu
           ],
         },
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -569,8 +693,7 @@ Format dates strictly as DD/MM/YYYY. If any field is missing or unreadable, retu
         },
       });
 
-      const text = response.text || "{}";
-      const parsedData = JSON.parse(text);
+      const parsedData = safeParseModelJson(response.text);
 
       // Ensure full dates with 4-digit year for air tickets
       if (parsedData.flyDate) parsedData.flyDate = normalizeToFullDateServer(parsedData.flyDate);
@@ -585,15 +708,12 @@ Format dates strictly as DD/MM/YYYY. If any field is missing or unreadable, retu
       });
     } catch (error: any) {
       console.error("Air Ticket Parsing Error:", error);
-      const errStr = String(error?.message || error);
-      const isQuota = errStr.includes("429") || errStr.includes("RESOURCE_EXHAUSTED") || errStr.includes("quota") || errStr.includes("Quota");
-      res.status(isQuota ? 429 : 500).json({
+      const classified = classifyGeminiError(error, "Failed to process air ticket document");
+      res.status(classified.statusCode).json({
         success: false,
-        isQuotaExceeded: isQuota,
+        isQuotaExceeded: classified.isQuotaExceeded,
         imageAttachment: resolvedDataUrl || undefined,
-        error: isQuota
-          ? "AI daily API rate limit / quota reached. Ticket attached successfully! Please fill in details manually."
-          : (error.message || "Failed to process air ticket document"),
+        error: classified.message,
       });
     }
   });
@@ -640,6 +760,7 @@ Tasks:
       const response = await generateWithFallback(ai, {
         contents: prompt,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -658,7 +779,7 @@ Tasks:
         },
       });
 
-      const parsed = JSON.parse(response.text || "{}");
+      const parsed = safeParseModelJson(response.text);
       res.json({
         success: true,
         checkedAt: new Date().toLocaleDateString("en-GB") + " " + new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
@@ -667,14 +788,11 @@ Tasks:
       });
     } catch (error: any) {
       console.error("Status Check Error:", error);
-      const errStr = String(error?.message || error);
-      const isQuota = errStr.includes("429") || errStr.includes("RESOURCE_EXHAUSTED") || errStr.includes("quota") || errStr.includes("Quota");
-      res.status(isQuota ? 429 : 500).json({
+      const classified = classifyGeminiError(error, "Failed to check visa status", false);
+      res.status(classified.statusCode).json({
         success: false,
-        isQuotaExceeded: isQuota,
-        error: isQuota
-          ? "AI daily rate limit reached. You can verify on ICP portal directly."
-          : (error.message || "Failed to check visa status"),
+        isQuotaExceeded: classified.isQuotaExceeded,
+        error: classified.message,
       });
     }
   });

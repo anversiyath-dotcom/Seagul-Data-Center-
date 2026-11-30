@@ -2,7 +2,7 @@
   "entities": {
     "UserAccount": {
       "title": "User Account",
-      "description": "Authenticated staff and administrator accounts with role and branch access control",
+      "description": "Authenticated staff and administrator accounts with role, branch access, and default sales commission settings",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -15,6 +15,9 @@
         "status": { "type": "string", "enum": ["Active", "Pending", "Suspended"] },
         "photoURL": { "type": "string", "maxLength": 1000 },
         "inviteId": { "type": "string", "maxLength": 128 },
+        "commissionBasis": { "type": "string", "enum": ["none", "profit_percent", "sales_percent", "fixed"] },
+        "commissionRate": { "type": "number", "minimum": 0 },
+        "commissionCurrency": { "type": "string", "maxLength": 16 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 },
         "createdBy": { "type": "string", "maxLength": 128 }
@@ -34,11 +37,44 @@
         "role": { "type": "string", "enum": ["Admin", "Manager", "Staff"] },
         "branchAccess": { "type": "string", "enum": ["All", "Dubai", "Negombo"] },
         "status": { "type": "string", "enum": ["Pending", "Claimed"] },
+        "commissionBasis": { "type": "string", "enum": ["none", "profit_percent", "sales_percent", "fixed"] },
+        "commissionRate": { "type": "number", "minimum": 0 },
+        "commissionCurrency": { "type": "string", "maxLength": 16 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 },
         "createdBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "email", "displayName", "role", "branchAccess", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "SalesCommission": {
+      "title": "Sales Commission",
+      "description": "Per-user sales commission entries linked to visas, air tickets, or manual adjustments",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 254 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "branch": { "type": "string", "enum": ["Dubai", "Negombo"] },
+        "sourceType": { "type": "string", "enum": ["visa", "ticket", "manual"] },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "reference": { "type": "string", "maxLength": 120 },
+        "customer": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "saleAmount": { "type": "number" },
+        "profitAmount": { "type": "number" },
+        "commissionBasis": { "type": "string", "enum": ["none", "profit_percent", "sales_percent", "fixed"] },
+        "commissionRate": { "type": "number" },
+        "commissionAmount": { "type": "number", "minimum": 0 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Paid"] },
+        "date": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "userId", "userName", "branch", "sourceType", "description", "commissionAmount", "currency", "status", "date", "createdAt", "updatedAt", "createdBy"]
     },
     "TicketFollowup": {
       "title": "Ticket Followup",
@@ -50,7 +86,10 @@
         "status": { "type": "string", "maxLength": 60 },
         "pnr": { "type": "string", "maxLength": 40 },
         "branch": { "type": "string", "enum": ["Dubai", "Negombo"] },
-        "currency": { "type": "string", "maxLength": 10 }
+        "currency": { "type": "string", "maxLength": 10 },
+        "salesUserId": { "type": "string", "maxLength": 128 },
+        "salesUserName": { "type": "string", "maxLength": 120 },
+        "salesCommissionAmount": { "type": "number" }
       },
       "required": ["id", "status", "customer"]
     },
@@ -65,7 +104,10 @@
         "passportNo": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "maxLength": 60 },
         "branch": { "type": "string", "enum": ["Dubai", "Negombo"] },
-        "currency": { "type": "string", "maxLength": 10 }
+        "currency": { "type": "string", "maxLength": 10 },
+        "salesUserId": { "type": "string", "maxLength": 128 },
+        "salesUserName": { "type": "string", "maxLength": 120 },
+        "salesCommissionAmount": { "type": "number" }
       },
       "required": ["id", "status", "passportNo"]
     },
@@ -85,7 +127,7 @@
     },
     "ExpenseItem": {
       "title": "Expense Item",
-      "description": "Branch operating expenses in AED or LKR",
+      "description": "Branch operational overhead expenses in AED or LKR",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -120,6 +162,10 @@
     "/userInvites/{inviteId}": {
       "schema": { "$ref": "#/entities/UserInvite" },
       "description": "Admin-provisioned user account invitations keyed by deterministic email ID"
+    },
+    "/salesCommissions/{commissionId}": {
+      "schema": { "$ref": "#/entities/SalesCommission" },
+      "description": "Per-user sales commission records linked to bookings or manual awards"
     },
     "/tickets/{ticketId}": {
       "schema": { "$ref": "#/entities/TicketFollowup" },

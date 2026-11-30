@@ -3,13 +3,15 @@ import {
   ArrowUpDown, MessageSquare, Download, Plus, Filter, Edit2, Trash2, CheckCircle, 
   Paperclip, Eye, X, FileText, Sparkles, Building2, Globe, ShieldCheck, Layers, 
   DollarSign, CreditCard, TrendingUp, AlertCircle, LayoutGrid, List, ChevronDown, 
-  ChevronUp, Copy, Check, ExternalLink, Clock, User, Calendar, Tag, Shield, Printer
+  ChevronUp, Copy, Check, ExternalLink, Clock, User, Calendar, Tag, Shield, Printer, ScanLine
 } from 'lucide-react';
 import { getVisaStatusBadgeClass, computeValidityText } from '../utils/helpers';
 import { normalizeToFullDate } from '../utils/imageUrlHelpers';
 import { getNationalityFlag } from '../data/nationalities';
 import { IcpTrackerModal } from './IcpTrackerModal';
 import { VisaRecordingReceiptPrint } from './VisaRecordingReceiptPrint';
+import { PrintPreviewDiagnosticModal } from './PrintPreviewDiagnosticModal';
+import { printElementById, downloadVisaGroupPdf } from '../utils/printHelper';
 import { VisaFollowup, VisaStatus, VisaPaymentStatus, VISA_CATEGORIES, CompanyProfile, BranchFilter, BranchOffice, BRANCH_CONFIG, getCategoriesForBranch } from '../types';
 
 interface VisaFollowupTableProps {
@@ -80,6 +82,10 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [printingVisa, setPrintingVisa] = useState<VisaFollowup | null>(null);
+  const [printingBatchVisas, setPrintingBatchVisas] = useState<VisaFollowup[] | null>(null);
+  const [printAsGroup, setPrintAsGroup] = useState<boolean>(true);
+  const [isDiagnosticPreviewOpen, setIsDiagnosticPreviewOpen] = useState<boolean>(false);
+  const [selectedVisaIds, setSelectedVisaIds] = useState<Set<string>>(new Set());
 
   const [internalBranchFilter, setInternalBranchFilter] = useState<BranchFilter>('All');
   const selectedBranchFilter = controlledBranchFilter !== undefined ? controlledBranchFilter : internalBranchFilter;
@@ -167,6 +173,20 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
       if (v.supplier && v.supplier.trim()) set.add(v.supplier.trim());
     });
     return ['ALL', ...Array.from(set).sort()];
+  }, [visas]);
+
+  // Precomputed group totals keyed by groupId so cards/rows show total group selling price
+  const groupTotalsMap = React.useMemo(() => {
+    const map: Record<string, { count: number; totalSelling: number }> = {};
+    visas.forEach((v) => {
+      if (!v.groupId) return;
+      if (!map[v.groupId]) {
+        map[v.groupId] = { count: 0, totalSelling: 0 };
+      }
+      map[v.groupId].count += 1;
+      map[v.groupId].totalSelling += Number(v.sellingPrice ?? v.sellingPerPax) || 0;
+    });
+    return map;
   }, [visas]);
 
   const handleSort = (field: SortField) => {
@@ -272,6 +292,40 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
     if (aVal > bVal) return sortOrder === 'asc' ? 1 : -1;
     return 0;
   });
+
+  const toggleSelectVisa = (id: string) => {
+    setSelectedVisaIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectedVisasList = useMemo(() => {
+    if (selectedVisaIds.size === 0) return [];
+    return visas.filter((v) => selectedVisaIds.has(v.id));
+  }, [visas, selectedVisaIds]);
+
+  const areAllVisibleSelected = sortedVisas.length > 0 && sortedVisas.every((v) => selectedVisaIds.has(v.id));
+
+  const handleToggleSelectAllVisible = () => {
+    if (areAllVisibleSelected) {
+      setSelectedVisaIds(new Set());
+    } else {
+      setSelectedVisaIds(new Set(sortedVisas.map((v) => v.id)));
+    }
+  };
+
+  const selectedBatchTotals = useMemo(() => {
+    const total = selectedVisasList.reduce((sum, item) => sum + (Number(item.sellingPrice ?? item.sellingPerPax) || 0), 0);
+    const cur = selectedVisasList[0]?.currency || 'AED';
+    return {
+      count: selectedVisasList.length,
+      total,
+      cur,
+    };
+  }, [selectedVisasList]);
 
   // Grouping logic when isGroupedByAgency is true
   const groupedVisas = React.useMemo(() => {
@@ -792,6 +846,91 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
 
       </div>
 
+      {/* Group Invoice Multi-Select Toolbar (Combine 40+ individual or group entries into 1 bill) */}
+      {sortedVisas.length > 0 && (
+        <div className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 transition-all ${
+          selectedBatchTotals.count > 0
+            ? 'bg-emerald-50 border-emerald-300 shadow-sm'
+            : 'bg-white border-slate-200 shadow-2xs'
+        }`}>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleToggleSelectAllVisible}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-colors cursor-pointer ${
+                areAllVisibleSelected
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={areAllVisibleSelected}
+                onChange={() => {}}
+                className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer pointer-events-none"
+              />
+              <span>
+                {areAllVisibleSelected ? `Deselect All (${sortedVisas.length})` : `Select All Filtered (${sortedVisas.length})`}
+              </span>
+            </button>
+
+            {selectedBatchTotals.count > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-black text-emerald-900 bg-emerald-100 border border-emerald-300 px-2.5 py-1 rounded-lg">
+                  {selectedBatchTotals.count} {selectedBatchTotals.count === 1 ? 'Person' : 'People'} Selected
+                </span>
+                <span className="font-mono font-black text-slate-900">
+                  Total Selling Price: {selectedBatchTotals.cur} {selectedBatchTotals.total.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+            ) : (
+              <span className="text-[11px] text-slate-500 font-medium">
+                Check multiple people (or click Select All) to print all selected applications &amp; total price in 1 consolidated bill.
+              </span>
+            )}
+          </div>
+
+          {selectedBatchTotals.count > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPrintingBatchVisas(selectedVisasList);
+                  setPrintAsGroup(true);
+                  setPrintingVisa(selectedVisasList[0]);
+                  setIsDiagnosticPreviewOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg shadow-xs transition-colors cursor-pointer"
+                title="Open isolated Diagnostic Print-Preview mode before printing"
+              >
+                <ScanLine className="w-3.5 h-3.5 text-blue-300" />
+                <span>Diagnostic Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrintingBatchVisas(selectedVisasList);
+                  setPrintAsGroup(true);
+                  setIsDiagnosticPreviewOpen(false);
+                  setPrintingVisa(selectedVisasList[0]);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-lg shadow-xs transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print Selected as 1 Group Bill ({selectedBatchTotals.count} People)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedVisaIds(new Set())}
+                className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ========================================================================= */}
       {/* 1. COMFORTABLE CARDS & GRID VIEW (ALL DATA VISIBLE, ZERO HORIZONTAL SCROLL) */}
       {/* ========================================================================= */}
@@ -869,8 +1008,17 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
               {/* Header matching vivid blue bar */}
               <thead>
                 <tr className="bg-[#0088CC] text-white font-extrabold uppercase text-[11px] tracking-wide divide-x divide-white/20">
-                  <th className="py-3 px-2 text-center w-8">
-                    <span>#</span>
+                  <th className="py-3 px-2 text-center w-14">
+                    <div className="flex items-center justify-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={areAllVisibleSelected}
+                        onChange={handleToggleSelectAllVisible}
+                        title="Select / Deselect all filtered rows for 1 consolidated group bill"
+                        className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                      />
+                      <span>#</span>
+                    </div>
                   </th>
 
                   <th
@@ -1120,69 +1268,193 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
       )}
 
       {/* Customer Visa Recording Receipt Modal */}
-      {printingVisa && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fadeIn">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[95vh] flex flex-col overflow-hidden border border-slate-200">
-            {/* Modal Header */}
-            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between shrink-0">
-              <div className="flex items-center space-x-2.5">
-                <Printer className="w-5 h-5 text-emerald-400" />
-                <div>
-                  <h3 className="font-extrabold text-sm sm:text-base text-white">
-                    Official Visa Recording Receipt
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Seagull Global Letterhead • {printingVisa.lastName || ''} {printingVisa.firstName || ''} (Passport: {printingVisa.passportNo})
-                  </p>
+      {printingVisa && (() => {
+        const activeBatchVisas = printingBatchVisas && printingBatchVisas.length > 0 ? printingBatchVisas : null;
+        const groupSiblingsCount = activeBatchVisas
+          ? activeBatchVisas.length
+          : (printingVisa.groupId
+              ? visas.filter((item) => item.groupId === printingVisa.groupId).length
+              : 0);
+        const groupMemberCount = activeBatchVisas
+          ? activeBatchVisas.length
+          : Math.max(
+              groupSiblingsCount,
+              printingVisa.groupSize || 0,
+              Array.isArray(printingVisa.groupMembers) ? printingVisa.groupMembers.length : 0
+            );
+        const isGroupPrint = Boolean(activeBatchVisas ? activeBatchVisas.length > 1 : (printingVisa.isGroup || printingVisa.groupId || groupMemberCount > 1));
+
+        return (
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fadeIn">
+            <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[95vh] print:max-h-none flex flex-col overflow-hidden print:overflow-visible border border-slate-200 print:border-0 print:shadow-none">
+              {/* Modal Header */}
+              <div className="bg-slate-900 text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0 print:hidden">
+                <div className="flex items-center space-x-2.5">
+                  <Printer className="w-5 h-5 text-emerald-400" />
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-extrabold text-sm sm:text-base text-white">
+                        {isGroupPrint && printAsGroup
+                          ? `Consolidated Group Application (${groupMemberCount} Applicants)`
+                          : 'Official Visa Recording Receipt'}
+                      </h3>
+                      {isGroupPrint && (
+                        <span className="bg-purple-500/30 border border-purple-400/50 text-purple-200 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded">
+                          Group • {groupMemberCount} Pax
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Seagull Global Letterhead • {printingVisa.groupName ? `${printingVisa.groupName} • ` : ''}{printingVisa.lastName || ''} {printingVisa.firstName || ''} (Passport: {printingVisa.passportNo})
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isGroupPrint && (
+                    <div className="inline-flex items-center bg-slate-800 border border-slate-700 rounded-lg p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setPrintAsGroup(true)}
+                        className={`px-2.5 py-1 rounded-md font-bold transition-colors cursor-pointer ${
+                          printAsGroup ? 'bg-purple-600 text-white' : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Group Invoice ({groupMemberCount} Pax)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintAsGroup(false)}
+                        className={`px-2.5 py-1 rounded-md font-bold transition-colors cursor-pointer ${
+                          !printAsGroup ? 'bg-slate-600 text-white' : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Single Only
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsDiagnosticPreviewOpen(true)}
+                    className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-lg text-xs border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
+                    title="Open isolated Diagnostic Print-Preview mode to inspect content structure and page breaks"
+                  >
+                    <ScanLine className="w-3.5 h-3.5 text-blue-300" />
+                    <span>Diagnostic Preview</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      printElementById(
+                        'printable-visa-receipt',
+                        isGroupPrint && printAsGroup
+                          ? `SeagullGlobal-Group-Invoice-${groupMemberCount}Pax`
+                          : `SeagullGlobal-Visa-${printingVisa.passportNo || 'Receipt'}`
+                      );
+                    }}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    title="Print official receipt across all pages"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>{isGroupPrint && printAsGroup ? 'Print Group Invoice' : 'Print Receipt'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadVisaGroupPdf({
+                        visa: printingVisa,
+                        allVisas: visas,
+                        selectedVisas: activeBatchVisas || undefined,
+                        printAsGroup,
+                        companyProfile,
+                      });
+                    }}
+                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    title="Download multi-page PDF invoice directly"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDiagnosticPreviewOpen(false);
+                      setPrintingVisa(null);
+                      setPrintingBatchVisas(null);
+                    }}
+                    className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                    title="Close receipt preview"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                  title="Print official receipt or save as PDF"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print Receipt</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPrintingVisa(null)}
-                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                  title="Close receipt preview"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
 
-            {/* Hidden printable block for print media */}
-            <div className="hidden print:block">
-              <VisaRecordingReceiptPrint 
-                visa={printingVisa} 
-                companyProfile={companyProfile}
-                onUpdateVisa={(updated) => {
-                  setPrintingVisa(updated);
-                  if (onUpdateVisa) onUpdateVisa(updated);
-                }} 
-              />
-            </div>
-
-            {/* Visual preview */}
-            <div className="flex-1 overflow-y-auto p-3 sm:p-6 bg-slate-200 flex justify-center">
-              <VisaRecordingReceiptPrint 
-                visa={printingVisa} 
-                companyProfile={companyProfile}
-                onUpdateVisa={(updated) => {
-                  setPrintingVisa(updated);
-                  if (onUpdateVisa) onUpdateVisa(updated);
-                }} 
-              />
+              {/* Single Unified Preview & Print Block */}
+              {isDiagnosticPreviewOpen ? (
+                <PrintPreviewDiagnosticModal
+                  isOpen={isDiagnosticPreviewOpen}
+                  onClose={() => setIsDiagnosticPreviewOpen(false)}
+                  documentType="visa"
+                  targetElementId="printable-visa-receipt"
+                  title={
+                    isGroupPrint && printAsGroup
+                      ? `Consolidated Group Application (${groupMemberCount} Applicants)`
+                      : 'Official Visa Recording Receipt'
+                  }
+                  subtitle={`${printingVisa.groupName ? `${printingVisa.groupName} · ` : ''}${printingVisa.lastName || ''} ${printingVisa.firstName || ''} · Passport: ${printingVisa.passportNo || 'N/A'}`}
+                  isGroupMode={isGroupPrint ? printAsGroup : undefined}
+                  groupModeLabel={`Group Invoice (${groupMemberCount} Pax)`}
+                  singleModeLabel="Single Only"
+                  onToggleGroupMode={isGroupPrint ? setPrintAsGroup : undefined}
+                  onPrint={() => {
+                    printElementById(
+                      'printable-visa-receipt',
+                      isGroupPrint && printAsGroup
+                        ? `SeagullGlobal-Group-Invoice-${groupMemberCount}Pax`
+                        : `SeagullGlobal-Visa-${printingVisa.passportNo || 'Receipt'}`
+                    );
+                  }}
+                  onDownloadPdf={() => {
+                    downloadVisaGroupPdf({
+                      visa: printingVisa,
+                      allVisas: visas,
+                      selectedVisas: activeBatchVisas || undefined,
+                      printAsGroup,
+                      companyProfile,
+                    });
+                  }}
+                >
+                  <VisaRecordingReceiptPrint
+                    visa={printingVisa}
+                    allVisas={visas}
+                    selectedVisas={activeBatchVisas || undefined}
+                    printAsGroup={printAsGroup}
+                    companyProfile={companyProfile}
+                    onUpdateVisa={(updated) => {
+                      setPrintingVisa(updated);
+                      if (onUpdateVisa) onUpdateVisa(updated);
+                    }}
+                  />
+                </PrintPreviewDiagnosticModal>
+              ) : (
+                <div className="flex-1 overflow-y-auto print:overflow-visible p-3 sm:p-6 print:p-0 bg-slate-200 print:bg-white flex print:block justify-center">
+                  <VisaRecordingReceiptPrint 
+                    visa={printingVisa} 
+                    allVisas={visas}
+                    selectedVisas={activeBatchVisas || undefined}
+                    printAsGroup={printAsGroup}
+                    companyProfile={companyProfile}
+                    onUpdateVisa={(updated) => {
+                      setPrintingVisa(updated);
+                      if (onUpdateVisa) onUpdateVisa(updated);
+                    }} 
+                  />
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
     </div>
   );
@@ -1204,11 +1476,20 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
     return (
       <div 
         key={v.id}
-        className="bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col justify-between"
+        className={`bg-white rounded-xl border shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col justify-between ${
+          selectedVisaIds.has(v.id) ? 'border-emerald-500 ring-2 ring-emerald-200' : 'border-slate-200'
+        }`}
       >
-        {/* Card Top Banner: Customer / Agency & Live Status Selector */}
+        {/* Card Top Banner: Checkbox, Customer / Agency & Live Status Selector */}
         <div className="bg-slate-50 border-b border-slate-200 p-3 flex items-center justify-between gap-2">
-          <div className="flex items-center space-x-1.5 min-w-0">
+          <div className="flex items-center space-x-2 min-w-0">
+            <input
+              type="checkbox"
+              checked={selectedVisaIds.has(v.id)}
+              onChange={() => toggleSelectVisa(v.id)}
+              title="Include in combined group bill"
+              className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
+            />
             <span className="p-1 rounded bg-blue-100 text-blue-700 shrink-0">
               <Building2 className="w-3.5 h-3.5" />
             </span>
@@ -1250,8 +1531,13 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
           {/* Passenger Name & Passport Bar */}
           <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
             <div>
-              <div className="font-extrabold text-sm text-slate-900 uppercase tracking-tight">
-                {v.lastName} {v.firstName}
+              <div className="font-extrabold text-sm text-slate-900 uppercase tracking-tight flex flex-wrap items-center gap-1.5">
+                <span>{v.lastName} {v.firstName}</span>
+                {(v.isGroup || v.groupId || (v.groupMembers && v.groupMembers.length > 1)) && (
+                  <span className="text-[9px] bg-purple-100 text-purple-800 border border-purple-300 px-1.5 py-0.5 rounded font-extrabold">
+                    GROUP • {v.groupSize || v.groupMembers?.length || 2} PAX{v.groupName ? ` (${v.groupName})` : ''}
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
                 <span className="font-mono font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200 inline-flex items-center space-x-1">
@@ -1355,6 +1641,21 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
                   Net: {netMargin >= 0 ? '+' : ''}{netMargin.toLocaleString()}
                 </span>
               </div>
+              {(v.isGroup || v.groupId) && (() => {
+                const grpStat = v.groupId ? groupTotalsMap[v.groupId] : undefined;
+                const grpPax = grpStat?.count || v.groupSize || v.groupMembers?.length || 1;
+                const grpTotal = grpStat && grpStat.count > 1
+                  ? grpStat.totalSelling
+                  : (v.pricingMode === 'per_pax' || (typeof v.sellingPerPax === 'number' && sPrice === v.sellingPerPax)
+                      ? (v.sellingPerPax ?? sPrice) * grpPax
+                      : sPrice);
+                if (grpPax <= 1) return null;
+                return (
+                  <div className="text-[10px] font-mono font-extrabold text-purple-800 bg-purple-50 border border-purple-200 rounded px-1.5 py-0.5 mt-1 inline-block">
+                    Group Invoice ({grpPax} Pax): {cur} {grpTotal.toLocaleString()}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Payment Status Switcher Pill */}
@@ -1441,12 +1742,16 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
 
             <button
               type="button"
-              onClick={() => setPrintingVisa(v)}
+              onClick={() => {
+                setPrintingBatchVisas(null);
+                setPrintAsGroup(true);
+                setPrintingVisa(v);
+              }}
               className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-lg shadow-2xs flex items-center space-x-1 cursor-pointer transition-colors"
-              title="Print Customer Visa Recording Receipt"
+              title={(v.isGroup || v.groupId || (v.groupMembers && v.groupMembers.length > 1)) ? 'Print Consolidated Group Application Receipt' : 'Print Customer Visa Recording Receipt'}
             >
               <Printer className="w-3.5 h-3.5 text-emerald-700" />
-              <span>Receipt</span>
+              <span>{(v.isGroup || v.groupId || (v.groupMembers && v.groupMembers.length > 1)) ? 'Print Group' : 'Receipt'}</span>
             </button>
           </div>
 
@@ -1503,17 +1808,26 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
 
     return (
       <React.Fragment key={v.id}>
-        <tr className={`hover:bg-blue-50/40 transition-colors group ${isExpanded ? 'bg-blue-50/30' : ''}`}>
-          {/* Row expander button */}
+        <tr className={`hover:bg-blue-50/40 transition-colors group ${isExpanded ? 'bg-blue-50/30' : ''} ${selectedVisaIds.has(v.id) ? 'bg-emerald-50/60' : ''}`}>
+          {/* Selection checkbox & Row expander button */}
           <td className="py-3 px-2 text-center">
-            <button
-              type="button"
-              onClick={() => toggleRowExpansion(v.id)}
-              className="p-1 text-slate-400 hover:text-blue-600 rounded transition-colors cursor-pointer"
-              title={isExpanded ? 'Collapse row details' : 'Expand all row details'}
-            >
-              {isExpanded ? <ChevronUp className="w-3.5 h-3.5 text-blue-600" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </button>
+            <div className="flex items-center justify-center gap-1">
+              <input
+                type="checkbox"
+                checked={selectedVisaIds.has(v.id)}
+                onChange={() => toggleSelectVisa(v.id)}
+                title="Select for 1 Consolidated Group Bill"
+                className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={() => toggleRowExpansion(v.id)}
+                className="p-1 text-slate-400 hover:text-blue-600 rounded transition-colors cursor-pointer"
+                title={isExpanded ? 'Collapse row details' : 'Expand all row details'}
+              >
+                {isExpanded ? <ChevronUp className="w-3.5 h-3.5 text-blue-600" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            </div>
           </td>
 
           {/* Submission Date */}
@@ -1531,7 +1845,14 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
 
           {/* Passenger Full Name */}
           <td className="py-3 px-3 font-bold text-slate-900 uppercase">
-            <div>{v.lastName} {v.firstName}</div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span>{v.lastName} {v.firstName}</span>
+              {(v.isGroup || v.groupId || (v.groupMembers && v.groupMembers.length > 1)) && (
+                <span className="text-[9px] bg-purple-100 text-purple-800 border border-purple-300 px-1.5 py-0.2 rounded font-extrabold">
+                  GROUP • {v.groupSize || v.groupMembers?.length || 2} PAX
+                </span>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-1 mt-0.5 font-normal">
               <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded border border-slate-200 inline-flex items-center space-x-1">
                 <span>{getNationalityFlag(v.nationality)}</span>
@@ -1599,6 +1920,21 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
               <div className={`font-extrabold text-[10px] ${netMargin >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
                 Net: {netMargin >= 0 ? '+' : ''}{netMargin.toLocaleString()}
               </div>
+              {(v.isGroup || v.groupId) && (() => {
+                const grpStat = v.groupId ? groupTotalsMap[v.groupId] : undefined;
+                const grpPax = grpStat?.count || v.groupSize || v.groupMembers?.length || 1;
+                const grpTotal = grpStat && grpStat.count > 1
+                  ? grpStat.totalSelling
+                  : (v.pricingMode === 'per_pax' || (typeof v.sellingPerPax === 'number' && sPrice === v.sellingPerPax)
+                      ? (v.sellingPerPax ?? sPrice) * grpPax
+                      : sPrice);
+                if (grpPax <= 1) return null;
+                return (
+                  <div className="text-[9.5px] font-extrabold text-purple-800 bg-purple-50 border border-purple-200 rounded px-1 py-0.2 inline-block">
+                    Grp Total ({grpPax}): {cur} {grpTotal.toLocaleString()}
+                  </div>
+                );
+              })()}
             </div>
           </td>
 
@@ -1695,9 +2031,13 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
 
               <button
                 type="button"
-                onClick={() => setPrintingVisa(v)}
+                onClick={() => {
+                  setPrintingBatchVisas(null);
+                  setPrintAsGroup(true);
+                  setPrintingVisa(v);
+                }}
                 className="p-1.5 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded transition-colors cursor-pointer"
-                title="Print Customer Visa Recording Receipt"
+                title={(v.isGroup || v.groupId || (v.groupMembers && v.groupMembers.length > 1)) ? 'Print Consolidated Group Application Receipt' : 'Print Customer Visa Recording Receipt'}
               >
                 <Printer className="w-3.5 h-3.5" />
               </button>
@@ -1772,12 +2112,16 @@ export const VisaFollowupTable: React.FC<VisaFollowupTableProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => setPrintingVisa(v)}
+                      onClick={() => {
+                        setPrintingBatchVisas(null);
+                        setPrintAsGroup(true);
+                        setPrintingVisa(v);
+                      }}
                       className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg shadow-xs flex items-center space-x-1 cursor-pointer"
-                      title="Print Customer Visa Recording Receipt"
+                      title={(v.isGroup || v.groupId || (v.groupMembers && v.groupMembers.length > 1)) ? 'Print Consolidated Group Application Receipt' : 'Print Customer Visa Recording Receipt'}
                     >
                       <Printer className="w-3 h-3" />
-                      <span>Print Customer Receipt</span>
+                      <span>{(v.isGroup || v.groupId || (v.groupMembers && v.groupMembers.length > 1)) ? 'Print Group Receipt' : 'Print Customer Receipt'}</span>
                     </button>
                   </div>
                 </div>
