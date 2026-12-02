@@ -833,28 +833,57 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigateTab('accounting')}
-          className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
-        >
-          <div className="text-xs font-medium text-slate-500 flex items-center justify-between">
-            <span>Net Profit</span>
-            <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
-          </div>
-          <div className="mt-1.5 flex items-baseline justify-between gap-2">
-            <span
-              className={`text-xl font-bold font-mono truncate ${
-                financialSummary.netProfit >= 0 ? 'text-emerald-600' : 'text-red-600'
-              }`}
-            >
-              {branchCurrency} {financialSummary.netProfit.toLocaleString()}
-            </span>
-            <span className="text-[11px] font-mono text-slate-500 shrink-0">
-              {financialSummary.margin}% margin
-            </span>
-          </div>
-        </button>
+        {isAdmin ? (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('accounting')}
+            className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <div className="text-xs font-medium text-slate-500 flex items-center justify-between">
+              <span>Net Profit</span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+            </div>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <span
+                className={`text-xl font-bold font-mono truncate ${
+                  financialSummary.netProfit >= 0 ? 'text-emerald-600' : 'text-red-600'
+                }`}
+              >
+                {branchCurrency} {financialSummary.netProfit.toLocaleString()}
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                {financialSummary.margin}% margin
+              </span>
+            </div>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('customers')}
+            className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <div className="text-xs font-medium text-slate-500 flex items-center justify-between">
+              <span>Sales Follow-ups</span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+            </div>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <span
+                className={`text-2xl font-bold font-mono ${
+                  dueCustomerFollowups.some((item) => item.due.isOverdue)
+                    ? 'text-red-600'
+                    : dueCustomerFollowups.length > 0
+                    ? 'text-amber-600'
+                    : 'text-slate-900'
+                }`}
+              >
+                {dueCustomerFollowups.length}
+              </span>
+              <span className="text-[11px] font-medium text-slate-500 shrink-0 tabular-nums">
+                {dueCustomerFollowups.length > 0 ? 'Due & new leads' : 'All caught up'}
+              </span>
+            </div>
+          </button>
+        )}
       </div>
 
       {/* 2.5 Sales Commission Panel (Visible to every user for their own commission + Team view for Admin) */}
@@ -1029,7 +1058,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                     <th className="py-2 px-4">Date</th>
                     {isAdmin && commissionScope === 'team' && <th className="py-2 px-3">Sales User</th>}
                     <th className="py-2 px-3">Sale / Reference</th>
-                    <th className="py-2 px-3 text-right">Sale / Profit</th>
+                    <th className="py-2 px-3 text-right">{isAdmin ? 'Sale / Profit' : 'Sale Amount'}</th>
                     <th className="py-2 px-3 text-right">Commission</th>
                     <th className="py-2 px-3">Status</th>
                     {isAdmin && <th className="py-2 px-4 text-right">Actions</th>}
@@ -1068,7 +1097,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                           {comm.saleAmount !== undefined
                             ? `${comm.currency} ${Number(comm.saleAmount).toLocaleString()}`
                             : '—'}
-                          {comm.profitAmount !== undefined && (
+                          {isAdmin && comm.profitAmount !== undefined && (
                             <div className="text-[10px] text-slate-400">
                               Profit {comm.currency} {Number(comm.profitAmount).toLocaleString()}
                             </div>
