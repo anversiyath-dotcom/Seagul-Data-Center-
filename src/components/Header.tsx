@@ -1,11 +1,11 @@
 import React from 'react';
-import { FileText, LayoutDashboard, Plus, Search, ArrowRightLeft, LogOut, Users, Building2, Calculator, UserCheck } from 'lucide-react';
+import { FileText, LayoutDashboard, Plus, Search, ArrowRightLeft, LogOut, Users, Building2, Calculator, UserCheck, Contact } from 'lucide-react';
 import { SeagullLogo } from './SeagullLogo';
 import { CompanyProfile, BranchFilter, UserAccount } from '../types';
 
 interface HeaderProps {
-  activeTab: 'dashboard' | 'tickets' | 'visas' | 'accounting' | 'tracker';
-  setActiveTab: (tab: 'dashboard' | 'tickets' | 'visas' | 'accounting' | 'tracker') => void;
+  activeTab: 'dashboard' | 'tickets' | 'visas' | 'customers' | 'accounting' | 'tracker';
+  setActiveTab: (tab: 'dashboard' | 'tickets' | 'visas' | 'customers' | 'accounting' | 'tracker') => void;
   searchTerm: string;
   setSearchTerm: (term: string) => void;
   onAddTicket: () => void;
@@ -13,6 +13,8 @@ interface HeaderProps {
   onResetData?: () => void;
   ticketCount: number;
   visaCount: number;
+  customerCount?: number;
+  dueFollowupsCount?: number;
   onLogout?: () => void;
   onOpenCompanySettings?: () => void;
   onOpenUserAccounts?: () => void;
@@ -37,6 +39,8 @@ export const Header: React.FC<HeaderProps> = ({
   onResetData,
   ticketCount,
   visaCount,
+  customerCount = 0,
+  dueFollowupsCount = 0,
   onLogout,
   onOpenCompanySettings,
   onOpenUserAccounts,
@@ -246,7 +250,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('visas')}
-              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'visas'
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -257,6 +261,25 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="text-[11px] font-mono opacity-80 tabular-nums">
                 ({visaCount})
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('customers')}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'customers'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+              title="Sales Customer Follow-up Database"
+            >
+              <Contact className="w-3.5 h-3.5 text-amber-300" />
+              <span>Customers</span>
+              {customerCount > 0 && (
+                <span className="text-[11px] font-mono opacity-80 tabular-nums">
+                  ({dueFollowupsCount > 0 ? `${dueFollowupsCount} due · ${customerCount}` : customerCount})
+                </span>
+              )}
             </button>
 
             <button

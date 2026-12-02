@@ -140,6 +140,48 @@ service cloud.firestore {
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000));
     }
 
+    function isValidCustomerFollowup(data) {
+      return data.keys().hasAll([
+          'id', 'fullName', 'customerType', 'phone', 'branch', 'interestedService',
+          'stage', 'priority', 'currency', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fullName', 'companyName', 'customerType', 'phone', 'whatsapp',
+          'email', 'nationality', 'branch', 'interestedService', 'serviceDetails',
+          'leadSource', 'stage', 'priority', 'estimatedValue', 'currency',
+          'nextFollowupDate', 'lastContactedAt', 'assignedUserId', 'assignedUserName',
+          'notes', 'followupLogs', 'linkedVisaId', 'linkedTicketId',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.createdBy)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.customerType in ['Customer', 'Agency']
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
+        && data.branch in ['Dubai', 'Negombo']
+        && data.interestedService in ['Visa', 'Air Ticket', 'Visa & Ticket', 'Tour Package', 'Corporate Account', 'Other']
+        && data.stage in ['New Lead', 'Contacted', 'Quote Sent', 'Negotiation', 'Follow-Up Due', 'Converted', 'Lost']
+        && data.priority in ['Hot', 'Warm', 'Cold']
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64
+        && (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 120))
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('nationality' in data) || (data.nationality is string && data.nationality.size() <= 80))
+        && (!('serviceDetails' in data) || (data.serviceDetails is string && data.serviceDetails.size() <= 300))
+        && (!('leadSource' in data) || (data.leadSource is string && data.leadSource.size() <= 80))
+        && (!('estimatedValue' in data) || (data.estimatedValue is number && data.estimatedValue >= 0 && data.estimatedValue <= 1000000000))
+        && (!('nextFollowupDate' in data) || (data.nextFollowupDate is string && data.nextFollowupDate.size() <= 32))
+        && (!('lastContactedAt' in data) || (data.lastContactedAt is string && data.lastContactedAt.size() <= 32))
+        && (!('assignedUserId' in data) || isValidId(data.assignedUserId))
+        && (!('assignedUserName' in data) || (data.assignedUserName is string && data.assignedUserName.size() <= 120))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && (!('followupLogs' in data) || (data.followupLogs is list && data.followupLogs.size() <= 100))
+        && (!('linkedVisaId' in data) || (data.linkedVisaId is string && data.linkedVisaId.size() <= 128))
+        && (!('linkedTicketId' in data) || (data.linkedTicketId is string && data.linkedTicketId.size() <= 128));
+    }
+
     function isValidTicket(data) {
       return data.keys().hasAll(['id', 'status', 'customer'])
         && data.keys().hasOnly([
@@ -378,6 +420,27 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(commissionId) && isAdmin();
+    }
+
+    // --- Customer Follow-up Database Collection (Sales CRM) ---
+    match /customerFollowups/{customerId} {
+      allow get: if isValidId(customerId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(customerId)
+        && isActiveStaff()
+        && isValidCustomerFollowup(incoming())
+        && incoming().id == customerId
+        && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(customerId)
+        && isActiveStaff()
+        && isValidCustomerFollowup(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy;
+      allow delete: if isValidId(customerId) && (
+        isAdmin() ||
+        (isActiveStaff() && (existing().createdBy == request.auth.uid || existing().get('assignedUserId', '') == request.auth.uid))
+      );
     }
 
     // --- Operational Collections (Active Staff & Admin) ---

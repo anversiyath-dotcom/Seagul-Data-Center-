@@ -152,6 +152,41 @@
         "email": { "type": "string", "maxLength": 254 },
         "initialized": { "type": "boolean" }
       }
+    },
+    "CustomerFollowup": {
+      "title": "Customer Follow-up",
+      "description": "Sales CRM customer and agency lead follow-up database records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "customerType": { "type": "string", "enum": ["Customer", "Agency"] },
+        "phone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 254 },
+        "nationality": { "type": "string", "maxLength": 80 },
+        "branch": { "type": "string", "enum": ["Dubai", "Negombo"] },
+        "interestedService": { "type": "string", "enum": ["Visa", "Air Ticket", "Visa & Ticket", "Tour Package", "Corporate Account", "Other"] },
+        "serviceDetails": { "type": "string", "maxLength": 300 },
+        "leadSource": { "type": "string", "maxLength": 80 },
+        "stage": { "type": "string", "enum": ["New Lead", "Contacted", "Quote Sent", "Negotiation", "Follow-Up Due", "Converted", "Lost"] },
+        "priority": { "type": "string", "enum": ["Hot", "Warm", "Cold"] },
+        "estimatedValue": { "type": "number", "minimum": 0 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "nextFollowupDate": { "type": "string", "maxLength": 32 },
+        "lastContactedAt": { "type": "string", "maxLength": 32 },
+        "assignedUserId": { "type": "string", "maxLength": 128 },
+        "assignedUserName": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "followupLogs": { "type": "array", "maxItems": 100 },
+        "linkedVisaId": { "type": "string", "maxLength": 128 },
+        "linkedTicketId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "fullName", "customerType", "phone", "branch", "interestedService", "stage", "priority", "currency", "createdAt", "updatedAt", "createdBy"]
     }
   },
   "firestore": {
@@ -166,6 +201,10 @@
     "/salesCommissions/{commissionId}": {
       "schema": { "$ref": "#/entities/SalesCommission" },
       "description": "Per-user sales commission records linked to bookings or manual awards"
+    },
+    "/customerFollowups/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerFollowup" },
+      "description": "Sales CRM customer and agency follow-up database records"
     },
     "/tickets/{ticketId}": {
       "schema": { "$ref": "#/entities/TicketFollowup" },

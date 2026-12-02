@@ -77,11 +77,11 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
   const [newJobTitle, setNewJobTitle] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('Staff');
   const [newBranch, setNewBranch] = useState<UserBranchAccess>('Negombo');
-  const [newCommissionBasis, setNewCommissionBasis] = useState<CommissionBasis>('none');
+  const [newCommissionBasis, setNewCommissionBasis] = useState<CommissionBasis>('profit_percent');
   const [newCommissionRate, setNewCommissionRate] = useState('');
   const [newCommissionCurrency, setNewCommissionCurrency] = useState('LKR');
   const [editingCommissionUid, setEditingCommissionUid] = useState<string | null>(null);
-  const [editBasis, setEditBasis] = useState<CommissionBasis>('none');
+  const [editBasis, setEditBasis] = useState<CommissionBasis>('profit_percent');
   const [editRate, setEditRate] = useState('');
   const [editCurrency, setEditCurrency] = useState('AED');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -139,6 +139,7 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
         newCommissionBasis !== 'none' && newCommissionRate.trim() !== ''
           ? Math.max(0, parseFloat(newCommissionRate) || 0)
           : 0;
+      const effectiveBasis: CommissionBasis = parsedRate > 0 ? newCommissionBasis : 'none';
 
       // If user already registered in `users`, activate & update them directly
       const existingUser = users.find(u => u.email.toLowerCase() === cleanEmail);
@@ -150,7 +151,7 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
           role: newRole,
           branchAccess: newBranch,
           status: 'Active',
-          commissionBasis: newCommissionBasis,
+          commissionBasis: effectiveBasis,
           commissionRate: parsedRate,
           commissionCurrency: newCommissionCurrency,
         });
@@ -166,7 +167,7 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
           jobTitle: newJobTitle.trim(),
           role: newRole,
           branchAccess: newBranch,
-          commissionBasis: newCommissionBasis,
+          commissionBasis: effectiveBasis,
           commissionRate: parsedRate,
           commissionCurrency: newCommissionCurrency,
           createdByUid: currentUser.uid,
@@ -183,7 +184,7 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
       setNewJobTitle('');
       setNewRole('Staff');
       setNewBranch('Negombo');
-      setNewCommissionBasis('none');
+      setNewCommissionBasis('profit_percent');
       setNewCommissionRate('');
       setNewCommissionCurrency('LKR');
       setActiveTab('manage');
@@ -437,7 +438,7 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                 <div className="md:col-span-2 bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 uppercase">
                     <Percent className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Default Sales Commission (Optional)</span>
+                    <span>Default Sales Commission % (Optional)</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
@@ -447,26 +448,35 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                         onChange={(e) => setNewCommissionBasis(e.target.value as CommissionBasis)}
                         className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer"
                       >
-                        <option value="none">No Default Rate</option>
                         <option value="profit_percent">% of Net Profit</option>
                         <option value="sales_percent">% of Selling Price</option>
                         <option value="fixed">Fixed Amount per Sale</option>
+                        <option value="none">No Default Rate</option>
                       </select>
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        {newCommissionBasis === 'fixed' ? `Amount (${newCommissionCurrency})` : 'Rate (%)'}
+                        {newCommissionBasis === 'fixed' ? `Amount (${newCommissionCurrency})` : 'Commission (%)'}
                       </label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        disabled={newCommissionBasis === 'none'}
-                        value={newCommissionRate}
-                        onChange={(e) => setNewCommissionRate(e.target.value)}
-                        placeholder={newCommissionBasis === 'fixed' ? 'e.g. 50' : 'e.g. 10'}
-                        className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 disabled:bg-slate-100"
-                      />
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          disabled={newCommissionBasis === 'none'}
+                          value={newCommissionRate}
+                          onChange={(e) => setNewCommissionRate(e.target.value)}
+                          placeholder={newCommissionBasis === 'fixed' ? 'e.g. 50' : 'e.g. 10'}
+                          className={`w-full py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 disabled:bg-slate-100 ${
+                            newCommissionBasis !== 'fixed' && newCommissionBasis !== 'none' ? 'pl-2.5 pr-6' : 'px-2.5'
+                          }`}
+                        />
+                        {newCommissionBasis !== 'fixed' && newCommissionBasis !== 'none' && (
+                          <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                            %
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">Currency</label>
@@ -715,16 +725,20 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                                 setEditingCommissionUid(null);
                               } else {
                                 setEditingCommissionUid(u.uid);
-                                setEditBasis(u.commissionBasis || 'none');
-                                setEditRate(u.commissionRate !== undefined ? String(u.commissionRate) : '');
+                                setEditBasis(
+                                  u.commissionBasis && u.commissionBasis !== 'none'
+                                    ? u.commissionBasis
+                                    : 'profit_percent'
+                                );
+                                setEditRate(u.commissionRate && u.commissionRate > 0 ? String(u.commissionRate) : '');
                                 setEditCurrency(u.commissionCurrency || (u.branchAccess === 'Dubai' ? 'AED' : 'LKR'));
                               }
                             }}
                             className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            title="Set default sales commission rate for this user"
+                            title="Set default sales commission % for this user"
                           >
                             <Percent className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Rate</span>
+                            <span>Rate %</span>
                           </button>
 
                           {u.status === 'Active' && onOpenAddCommissionForUser && (
@@ -822,26 +836,35 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                               onChange={(e) => setEditBasis(e.target.value as CommissionBasis)}
                               className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer"
                             >
-                              <option value="none">No Default Rate</option>
                               <option value="profit_percent">% of Net Profit</option>
                               <option value="sales_percent">% of Selling Price</option>
                               <option value="fixed">Fixed per Sale</option>
+                              <option value="none">No Default Rate</option>
                             </select>
                           </div>
                           <div>
                             <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
-                              {editBasis === 'fixed' ? `Amount (${editCurrency})` : 'Rate (%)'}
+                              {editBasis === 'fixed' ? `Amount (${editCurrency})` : 'Commission (%)'}
                             </label>
-                            <input
-                              type="number"
-                              step="any"
-                              min="0"
-                              disabled={editBasis === 'none'}
-                              value={editRate}
-                              onChange={(e) => setEditRate(e.target.value)}
-                              placeholder="0"
-                              className="w-28 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 disabled:bg-slate-100"
-                            />
+                            <div className="relative">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                disabled={editBasis === 'none'}
+                                value={editRate}
+                                onChange={(e) => setEditRate(e.target.value)}
+                                placeholder={editBasis === 'fixed' ? '0' : 'e.g. 10'}
+                                className={`w-28 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 disabled:bg-slate-100 ${
+                                  editBasis !== 'fixed' && editBasis !== 'none' ? 'pl-2.5 pr-6' : 'px-2.5'
+                                }`}
+                              />
+                              {editBasis !== 'fixed' && editBasis !== 'none' && (
+                                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400 pointer-events-none">
+                                  %
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <div>
                             <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
@@ -865,8 +888,9 @@ export const UserAccountsModal: React.FC<UserAccountsModalProps> = ({
                                 runAdminAction(async () => {
                                   const rateNum =
                                     editBasis === 'none' ? 0 : Math.max(0, parseFloat(editRate) || 0);
+                                  const finalBasis: CommissionBasis = rateNum > 0 ? editBasis : 'none';
                                   await updateUserAccountByAdmin(u.uid, {
-                                    commissionBasis: editBasis,
+                                    commissionBasis: finalBasis,
                                     commissionRate: rateNum,
                                     commissionCurrency: editCurrency,
                                   });

@@ -8,6 +8,7 @@
 5. **Atomic Invite Claiming**: When a pre-invited user signs in and claims `/userInvites/{inviteId}`, the `/users/{uid}` creation and `/userInvites/{inviteId}` status transition (`Pending -> Claimed`) occur atomically via `existsAfter` / `getAfter` validation.
 6. **Operational Records Integrity**: Tickets, visas, comments, expenses, and company settings can only be created, read, updated, or deleted by Active staff or Admins, with strict field type/size validation and immutable `id`.
 7. **Sales Commission Isolation & Integrity**: Staff users can only read/list `/salesCommissions` where `resource.data.userId == request.auth.uid`, cannot modify their own `commissionRate`/`commissionBasis` on `/users/{uid}`, and cannot approve or mark their own commissions as `Paid`. Only Admins can assign commissions to other users or update commission payout status.
+8. **Customer Follow-up Database Integrity**: Only Active verified staff and Admins can read, create, and update `/customerFollowups/{customerId}` with strict schema, enum, bounded `followupLogs` (<= 100), and immutable `id`/`createdAt`/`createdBy` validation. Deletion is restricted to Admins or the record creator/assignee.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Read**: `get /tickets/tkt-1` with `auth: null` -> Denied.

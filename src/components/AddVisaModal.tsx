@@ -3,7 +3,7 @@ import {
   VisaFollowup, VisaStatus, CustomerType, VisaPaymentStatus, VISA_CATEGORIES, 
   VisaGroupMember, BranchOffice, BRANCH_CONFIG, getCategoriesForBranch, 
   DUBAI_SERVICES_CATEGORIES, SRI_LANKA_VISA_CATEGORIES, TicketFollowup,
-  UserAccount, SalesCommission
+  UserAccount, SalesCommission, CommissionBasis, CustomerFollowup
 } from '../types';
 import { X, FileText, Upload, Sparkles, Loader2, CheckCircle2, AlertCircle, Trash2, Eye, Calendar, Building2, User, AlertTriangle, ExternalLink, DollarSign, Wallet, Check, Clock, TrendingUp, Tag, Percent, Link, ScanLine, Globe, Users, Plus, ClipboardList, Camera, MapPin, Plane, ArrowRight } from 'lucide-react';
 import { calculateVisaExpiryDate, getVisaDurationDays, normalizeToFullDate } from '../utils/helpers';
@@ -36,6 +36,7 @@ interface AddVisaModalProps {
   currentUser?: UserAccount | null;
   allUsers?: UserAccount[];
   onSaveCommission?: (commission: SalesCommission, options?: { preserveStatusIfExists?: boolean }) => void;
+  prefillCustomer?: CustomerFollowup | null;
 }
 
 export const AddVisaModal: React.FC<AddVisaModalProps> = ({
@@ -54,6 +55,7 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
   currentUser,
   allUsers = [],
   onSaveCommission,
+  prefillCustomer,
 }) => {
   const [branch, setBranch] = useState<BranchOffice>(editingVisa?.branch || defaultBranch || 'Negombo');
   const [lastName, setLastName] = useState(editingVisa?.lastName || '');
@@ -90,6 +92,8 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
 
   // Salesperson & Commission attribution state
   const [salesUserId, setSalesUserId] = useState<string>(editingVisa?.salesUserId || '');
+  const [salesCommissionBasis, setSalesCommissionBasis] = useState<CommissionBasis>('profit_percent');
+  const [salesCommissionPercent, setSalesCommissionPercent] = useState<string>('');
   const [salesCommissionInput, setSalesCommissionInput] = useState<string>(
     editingVisa?.salesCommissionAmount !== undefined ? String(editingVisa.salesCommissionAmount) : ''
   );
@@ -334,6 +338,15 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         setShowDuplicateError(false);
         setScanStatus(null);
         setSalesUserId(editingVisa.salesUserId || '');
+        const matchedUser = editingVisa.salesUserId
+          ? assignableUsers.find((u) => u.uid === editingVisa.salesUserId)
+          : undefined;
+        setSalesCommissionBasis(
+          matchedUser?.commissionBasis && matchedUser.commissionBasis !== 'none'
+            ? matchedUser.commissionBasis
+            : 'profit_percent'
+        );
+        setSalesCommissionPercent('');
         setSalesCommissionInput(
           editingVisa.salesCommissionAmount !== undefined ? String(editingVisa.salesCommissionAmount) : ''
         );
@@ -388,13 +401,16 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           ]);
         }
       } else {
-        const initialBranch = defaultBranch || 'Negombo';
+        const initialBranch = prefillCustomer?.branch || defaultBranch || 'Negombo';
+        const nameParts = (prefillCustomer?.fullName || '').trim().split(/\s+/).filter(Boolean);
+        const leadFirst = nameParts.length > 0 ? nameParts[0].toUpperCase() : '';
+        const leadLast = nameParts.length > 1 ? nameParts.slice(1).join(' ').toUpperCase() : '';
         setBranch(initialBranch);
-        setLastName('');
-        setFirstName('');
+        setLastName(leadLast);
+        setFirstName(leadFirst);
         setPassportNo('');
         setPassportExpiry('');
-        setNationality('SRI LANKAN');
+        setNationality(prefillCustomer?.nationality?.toUpperCase() || 'SRI LANKAN');
         setDestinationCountry('United Arab Emirates (UAE)');
         setUnifiedNumber('');
         setDob('');
@@ -402,15 +418,23 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         setEntryDate('');
         setExpiryDate('');
         setStatus('In Process');
-        setCustomer('Seagull Global');
-        setCustomerType('Agency');
-        setRemarks('');
+        setCustomer(
+          prefillCustomer?.companyName?.trim() ||
+            prefillCustomer?.fullName?.trim() ||
+            'Seagull Global'
+        );
+        setCustomerType(prefillCustomer?.customerType || 'Agency');
+        setRemarks(prefillCustomer?.serviceDetails || prefillCustomer?.notes || '');
         setIcpFileNo('');
         setSupplier(initialBranch === 'Dubai' ? 'Musafir B2B' : 'Rayna Tours');
         setPurchasingPrice('');
-        setSellingPrice('');
+        setSellingPrice(
+          prefillCustomer?.estimatedValue !== undefined && prefillCustomer.estimatedValue > 0
+            ? String(prefillCustomer.estimatedValue)
+            : ''
+        );
         setPaymentStatus('Pending');
-        setCurrency(initialBranch === 'Dubai' ? 'AED' : 'LKR');
+        setCurrency(prefillCustomer?.currency || (initialBranch === 'Dubai' ? 'AED' : 'LKR'));
         setPassportAttachment(undefined);
         setPassportFileName(undefined);
         setVisaAttachment(undefined);
@@ -420,7 +444,20 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         setOverrideDuplicate(false);
         setShowDuplicateError(false);
         setScanStatus(null);
-        setSalesUserId('');
+        setSalesUserId(prefillCustomer?.assignedUserId || '');
+        const matchedLeadUser = prefillCustomer?.assignedUserId
+          ? assignableUsers.find((u) => u.uid === prefillCustomer.assignedUserId)
+          : undefined;
+        setSalesCommissionBasis(
+          matchedLeadUser?.commissionBasis && matchedLeadUser.commissionBasis !== 'none'
+            ? matchedLeadUser.commissionBasis
+            : 'profit_percent'
+        );
+        setSalesCommissionPercent(
+          matchedLeadUser?.commissionRate && matchedLeadUser.commissionBasis !== 'fixed'
+            ? String(matchedLeadUser.commissionRate)
+            : ''
+        );
         setSalesCommissionInput('');
 
         // Group Fields Reset
@@ -432,11 +469,11 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         setGroupApplicants([
           {
             id: `app-${Date.now()}-1`,
-            lastName: '',
-            firstName: '',
+            lastName: leadLast,
+            firstName: leadFirst,
             passportNo: '',
             passportExpiry: '',
-            nationality: 'SRI LANKAN',
+            nationality: prefillCustomer?.nationality?.toUpperCase() || 'SRI LANKAN',
             dob: '',
             unifiedNumber: '',
             icpFileNo: '',
@@ -455,7 +492,43 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
         ]);
       }
     }
-  }, [editingVisa, isOpen]);
+  }, [editingVisa, prefillCustomer, isOpen]);
+
+  useEffect(() => {
+    if (!salesUserId || salesCommissionBasis === 'fixed' || salesCommissionBasis === 'none') return;
+    if (salesCommissionPercent === '') return;
+    const pct = parseFloat(salesCommissionPercent);
+    if (isNaN(pct)) return;
+    const pax = isGroup ? Math.max(1, groupApplicants.length) : 1;
+    const sellVal = isGroup
+      ? pricingMode === 'per_pax'
+        ? (parseFloat(sellingPerPax) || 0) * pax
+        : parseFloat(sellingPrice) || 0
+      : parseFloat(sellingPrice) || 0;
+    const costVal = isGroup
+      ? pricingMode === 'per_pax'
+        ? (parseFloat(costPerPax) || 0) * pax
+        : parseFloat(purchasingPrice) || 0
+      : parseFloat(purchasingPrice) || 0;
+    const calc = calculateCommissionAmount(
+      salesCommissionBasis,
+      pct,
+      sellVal,
+      sellVal - costVal
+    );
+    setSalesCommissionInput(String(calc));
+  }, [
+    salesUserId,
+    salesCommissionBasis,
+    salesCommissionPercent,
+    isGroup,
+    pricingMode,
+    groupApplicants.length,
+    sellingPerPax,
+    costPerPax,
+    sellingPrice,
+    purchasingPrice,
+  ]);
 
   const handleCategoryChange = (newCategory: string) => {
     setVisaCategory(newCategory);
@@ -964,6 +1037,16 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
       salesCommissionInput !== '' && !isNaN(parseFloat(salesCommissionInput))
         ? Math.max(0, Math.round(parseFloat(salesCommissionInput) * 100) / 100)
         : undefined;
+    const parsedPercentRate =
+      salesCommissionPercent !== '' && !isNaN(parseFloat(salesCommissionPercent))
+        ? Math.max(0, parseFloat(salesCommissionPercent))
+        : undefined;
+    const effectiveCommissionBasis: CommissionBasis =
+      salesCommissionBasis === 'none' ? 'profit_percent' : salesCommissionBasis;
+    const effectiveCommissionRate =
+      effectiveCommissionBasis === 'fixed'
+        ? parsedSalesCommission
+        : parsedPercentRate ?? selectedSalesUser?.commissionRate;
 
     if (isGroup) {
       // Validate that at least one applicant has names and passport
@@ -1131,8 +1214,8 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           description: `Group Visa (${effectivePax} pax) · ${sharedGroupName} · ${visaCategory}`,
           saleAmount: totalGroupSell,
           profitAmount: totalGroupProfit,
-          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
-          commissionRate: selectedSalesUser.commissionRate,
+          commissionBasis: effectiveCommissionBasis,
+          commissionRate: effectiveCommissionRate,
           commissionAmount: parsedSalesCommission,
           currency: effectiveCurrency,
           status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
@@ -1207,8 +1290,8 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           description: `Visa · ${fullName} · ${updatedVisa.visaCategory}`,
           saleAmount: numSelling || 0,
           profitAmount: singleProfit,
-          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
-          commissionRate: selectedSalesUser.commissionRate,
+          commissionBasis: effectiveCommissionBasis,
+          commissionRate: effectiveCommissionRate,
           commissionAmount: parsedSalesCommission,
           currency: effectiveCurrency,
           status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
@@ -1275,8 +1358,8 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
           description: `Visa · ${fullName} · ${newVisa.visaCategory}`,
           saleAmount: numSelling || 0,
           profitAmount: singleProfit,
-          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
-          commissionRate: selectedSalesUser.commissionRate,
+          commissionBasis: effectiveCommissionBasis,
+          commissionRate: effectiveCommissionRate,
           commissionAmount: parsedSalesCommission,
           currency: effectiveCurrency,
           status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
@@ -2702,115 +2785,198 @@ export const AddVisaModal: React.FC<AddVisaModalProps> = ({
             </div>
           )}
 
-          {/* Salesperson & Commission Attribution */}
-          {currentUser && (
-            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1 text-xs flex items-center gap-1.5">
-                  <Percent className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Salesperson (Commission Attribution)</span>
-                </label>
-                {currentUser.role === 'Admin' ? (
-                  <select
-                    value={salesUserId}
-                    onChange={(e) => {
-                      const uid = e.target.value;
-                      setSalesUserId(uid);
-                      const u = assignableUsers.find((usr) => usr.uid === uid);
-                      if (u && u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0) {
-                        const pax = isGroup ? Math.max(1, groupApplicants.length) : 1;
-                        const sellVal = isGroup
-                          ? pricingMode === 'per_pax'
-                            ? (parseFloat(sellingPerPax) || 0) * pax
-                            : parseFloat(sellingPrice) || 0
-                          : parseFloat(sellingPrice) || 0;
-                        const costVal = isGroup
-                          ? pricingMode === 'per_pax'
-                            ? (parseFloat(costPerPax) || 0) * pax
-                            : parseFloat(purchasingPrice) || 0
-                          : parseFloat(purchasingPrice) || 0;
-                        const calc = calculateCommissionAmount(
-                          u.commissionBasis,
-                          u.commissionRate,
-                          sellVal,
-                          sellVal - costVal
-                        );
-                        setSalesCommissionInput(String(calc));
-                      } else if (!uid) {
-                        setSalesCommissionInput('');
-                      }
-                    }}
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2 font-semibold text-slate-900 text-xs cursor-pointer"
-                  >
-                    <option value="">No Sales Commission</option>
-                    {assignableUsers.map((u) => (
-                      <option key={u.uid} value={u.uid}>
-                        {u.displayName} ({u.role})
-                        {u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0
-                          ? ` · ${u.commissionRate}${u.commissionBasis === 'fixed' ? ` ${u.commissionCurrency || ''}` : '%'}`
-                          : ''}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (salesUserId) {
-                        setSalesUserId('');
-                        setSalesCommissionInput('');
-                      } else {
-                        setSalesUserId(currentUser.uid);
-                        if (currentUser.commissionBasis && currentUser.commissionBasis !== 'none' && (currentUser.commissionRate || 0) > 0) {
-                          const pax = isGroup ? Math.max(1, groupApplicants.length) : 1;
-                          const sellVal = isGroup
-                            ? pricingMode === 'per_pax'
-                              ? (parseFloat(sellingPerPax) || 0) * pax
-                              : parseFloat(sellingPrice) || 0
-                            : parseFloat(sellingPrice) || 0;
-                          const costVal = isGroup
-                            ? pricingMode === 'per_pax'
-                              ? (parseFloat(costPerPax) || 0) * pax
-                              : parseFloat(purchasingPrice) || 0
-                            : parseFloat(purchasingPrice) || 0;
+          {/* Salesperson & Commission Attribution (%) */}
+          {currentUser && (() => {
+            const pax = isGroup ? Math.max(1, groupApplicants.length) : 1;
+            const currentSellVal = isGroup
+              ? pricingMode === 'per_pax'
+                ? (parseFloat(sellingPerPax) || 0) * pax
+                : parseFloat(sellingPrice) || 0
+              : parseFloat(sellingPrice) || 0;
+            const currentCostVal = isGroup
+              ? pricingMode === 'per_pax'
+                ? (parseFloat(costPerPax) || 0) * pax
+                : parseFloat(purchasingPrice) || 0
+              : parseFloat(purchasingPrice) || 0;
+            const currentProfitVal = currentSellVal - currentCostVal;
+
+            return (
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
+                  <label className="font-bold text-slate-700 block mb-1 text-xs flex items-center gap-1.5">
+                    <Percent className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Salesperson</span>
+                  </label>
+                  {currentUser.role === 'Admin' ? (
+                    <select
+                      value={salesUserId}
+                      onChange={(e) => {
+                        const uid = e.target.value;
+                        setSalesUserId(uid);
+                        if (!uid) {
+                          setSalesCommissionPercent('');
+                          setSalesCommissionInput('');
+                          return;
+                        }
+                        const u = assignableUsers.find((usr) => usr.uid === uid);
+                        const basis: CommissionBasis =
+                          u?.commissionBasis && u.commissionBasis !== 'none'
+                            ? u.commissionBasis
+                            : 'profit_percent';
+                        setSalesCommissionBasis(basis);
+                        if (u && u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0) {
+                          if (basis !== 'fixed') {
+                            setSalesCommissionPercent(String(u.commissionRate));
+                          } else {
+                            setSalesCommissionPercent('');
+                          }
                           const calc = calculateCommissionAmount(
-                            currentUser.commissionBasis,
-                            currentUser.commissionRate,
-                            sellVal,
-                            sellVal - costVal
+                            basis,
+                            u.commissionRate,
+                            currentSellVal,
+                            currentProfitVal
+                          );
+                          setSalesCommissionInput(String(calc));
+                        } else if (salesCommissionPercent !== '' && basis !== 'fixed') {
+                          const calc = calculateCommissionAmount(
+                            basis,
+                            parseFloat(salesCommissionPercent) || 0,
+                            currentSellVal,
+                            currentProfitVal
                           );
                           setSalesCommissionInput(String(calc));
                         }
-                      }
-                    }}
-                    className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border text-left cursor-pointer ${
-                      salesUserId
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {salesUserId ? `✓ Attributed to ${currentUser.displayName}` : `+ Log my commission (${currentUser.displayName})`}
-                  </button>
-                )}
-              </div>
+                      }}
+                      className="w-full bg-white border border-slate-300 rounded-lg p-2 font-semibold text-slate-900 text-xs cursor-pointer"
+                    >
+                      <option value="">No Sales Commission</option>
+                      {assignableUsers.map((u) => (
+                        <option key={u.uid} value={u.uid}>
+                          {u.displayName} ({u.role})
+                          {u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0
+                            ? ` · ${u.commissionRate}${u.commissionBasis === 'fixed' ? ` ${u.commissionCurrency || ''}` : '%'}`
+                            : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (salesUserId) {
+                          setSalesUserId('');
+                          setSalesCommissionPercent('');
+                          setSalesCommissionInput('');
+                        } else {
+                          setSalesUserId(currentUser.uid);
+                          const basis: CommissionBasis =
+                            currentUser.commissionBasis && currentUser.commissionBasis !== 'none'
+                              ? currentUser.commissionBasis
+                              : 'profit_percent';
+                          setSalesCommissionBasis(basis);
+                          if (currentUser.commissionBasis && currentUser.commissionBasis !== 'none' && (currentUser.commissionRate || 0) > 0) {
+                            if (basis !== 'fixed') {
+                              setSalesCommissionPercent(String(currentUser.commissionRate));
+                            }
+                            const calc = calculateCommissionAmount(
+                              basis,
+                              currentUser.commissionRate,
+                              currentSellVal,
+                              currentProfitVal
+                            );
+                            setSalesCommissionInput(String(calc));
+                          }
+                        }
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border text-left cursor-pointer ${
+                        salesUserId
+                          ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {salesUserId ? `✓ Attributed to ${currentUser.displayName}` : `+ Log my commission (${currentUser.displayName})`}
+                    </button>
+                  )}
+                </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1 text-xs">
-                  Commission Amount ({currency || 'AED'})
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  disabled={!salesUserId}
-                  value={salesCommissionInput}
-                  onChange={(e) => setSalesCommissionInput(e.target.value)}
-                  placeholder={salesUserId ? '0.00' : 'Select salesperson first'}
-                  className="w-full bg-white border border-slate-300 rounded-lg p-2 font-mono font-bold text-emerald-700 text-xs disabled:bg-slate-100"
-                />
+                <div className="sm:col-span-4">
+                  <label className="font-bold text-slate-700 block mb-1 text-xs">
+                    Commission %
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      disabled={!salesUserId}
+                      value={salesCommissionBasis}
+                      onChange={(e) => {
+                        const nextBasis = e.target.value as CommissionBasis;
+                        setSalesCommissionBasis(nextBasis);
+                        if (nextBasis !== 'fixed' && salesCommissionPercent !== '') {
+                          const calc = calculateCommissionAmount(
+                            nextBasis,
+                            parseFloat(salesCommissionPercent) || 0,
+                            currentSellVal,
+                            currentProfitVal
+                          );
+                          setSalesCommissionInput(String(calc));
+                        }
+                      }}
+                      className="bg-white border border-slate-300 rounded-lg px-2 py-2 font-semibold text-slate-800 text-[11px] cursor-pointer disabled:bg-slate-100"
+                    >
+                      <option value="profit_percent">% Profit</option>
+                      <option value="sales_percent">% Sale</option>
+                      <option value="fixed">Fixed</option>
+                    </select>
+                    <div className="relative flex-1 min-w-[72px]">
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        disabled={!salesUserId || salesCommissionBasis === 'fixed'}
+                        value={salesCommissionPercent}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSalesCommissionPercent(val);
+                          const pct = parseFloat(val);
+                          if (val !== '' && !isNaN(pct)) {
+                            const calc = calculateCommissionAmount(
+                              salesCommissionBasis,
+                              pct,
+                              currentSellVal,
+                              currentProfitVal
+                            );
+                            setSalesCommissionInput(String(calc));
+                          } else if (val === '') {
+                            setSalesCommissionInput('');
+                          }
+                        }}
+                        placeholder={salesCommissionBasis === 'fixed' ? '—' : 'e.g. 10'}
+                        className="w-full bg-white border border-slate-300 rounded-lg pl-2.5 pr-6 py-2 font-mono font-bold text-emerald-700 text-xs disabled:bg-slate-100"
+                      />
+                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400 pointer-events-none">
+                        %
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="font-bold text-slate-700 block mb-1 text-xs">
+                    Amount ({currency || 'AED'})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    disabled={!salesUserId}
+                    value={salesCommissionInput}
+                    onChange={(e) => setSalesCommissionInput(e.target.value)}
+                    placeholder={salesUserId ? '0.00' : 'Select user'}
+                    className="w-full bg-white border border-slate-300 rounded-lg p-2 font-mono font-bold text-emerald-700 text-xs disabled:bg-slate-100"
+                  />
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div>
             <label className="font-bold text-slate-700 block mb-1">Remarks / Internal Note</label>

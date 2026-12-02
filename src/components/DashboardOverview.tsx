@@ -9,6 +9,7 @@ import {
   SalesCommission,
   UserAccount,
   CommissionStatus,
+  CustomerFollowup,
 } from '../types';
 import {
   Search,
@@ -28,28 +29,33 @@ import {
   Percent,
   Trash2,
   Edit2,
+  Contact,
 } from 'lucide-react';
 import { VisaExpirationsChart } from './VisaExpirationsChart';
 import { normalizeToFullDate } from '../utils/imageUrlHelpers';
 import { getNationalityFlag } from '../data/nationalities';
+import { getFollowupDateStatus } from './CustomerFollowupDatabaseView';
 
 interface DashboardOverviewProps {
   tickets: TicketFollowup[];
   visas: VisaFollowup[];
   expenses?: ExpenseItem[];
   commissions?: SalesCommission[];
+  customerFollowups?: CustomerFollowup[];
   currentUser?: UserAccount | null;
   allUsers?: UserAccount[];
   selectedBranch?: BranchFilter;
   onSelectVisaStatusFilter: (status: VisaStatus) => void;
   onSelectTicketStatusFilter: (status: string) => void;
   onSelectVisaCategoryFilter?: (category: string) => void;
-  onNavigateTab: (tab: 'tickets' | 'visas' | 'accounting' | 'tracker') => void;
+  onNavigateTab: (tab: 'tickets' | 'visas' | 'customers' | 'accounting' | 'tracker') => void;
   onTrackPassenger?: (query: string) => void;
   onOpenTicketDetails?: (ticket: TicketFollowup) => void;
   onOpenVisaDetails?: (visa: VisaFollowup) => void;
   onAddVisa?: () => void;
   onAddTicket?: () => void;
+  onAddCustomer?: () => void;
+  onOpenCustomerLog?: (customer: CustomerFollowup) => void;
   onPopulateDubaiData?: () => void;
   onOpenAddCommission?: (preselectedUid?: string) => void;
   onEditCommission?: (commission: SalesCommission) => void;
@@ -57,7 +63,7 @@ interface DashboardOverviewProps {
   onDeleteCommission?: (id: string) => void;
 }
 
-type QueueTab = 'expiring' | 'flights' | 'unpaid' | 'recent';
+type QueueTab = 'expiring' | 'flights' | 'followups' | 'unpaid' | 'recent';
 type SideTab = 'statuses' | 'services' | 'agencies';
 
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
@@ -65,6 +71,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   visas,
   expenses = [],
   commissions = [],
+  customerFollowups = [],
   currentUser,
   allUsers = [],
   selectedBranch = 'All',
@@ -77,6 +84,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onOpenVisaDetails,
   onAddVisa,
   onAddTicket,
+  onAddCustomer,
+  onOpenCustomerLog,
   onPopulateDubaiData,
   onOpenAddCommission,
   onEditCommission,
@@ -474,6 +483,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       .sort((a, b) => b.visas + b.tickets - (a.visas + a.tickets));
   }, [visas, tickets]);
 
+  const dueCustomerFollowups = useMemo(() => {
+    return (customerFollowups || [])
+      .map((c) => ({ customer: c, due: getFollowupDateStatus(c.nextFollowupDate, c.stage) }))
+      .filter(({ customer, due }) => due.isDueOrOverdue || customer.stage === 'New Lead' || customer.stage === 'Follow-Up Due')
+      .sort((a, b) => {
+        if (a.due.isOverdue !== b.due.isOverdue) return a.due.isOverdue ? -1 : 1;
+        if (a.due.isDueOrOverdue !== b.due.isDueOrOverdue) return a.due.isDueOrOverdue ? -1 : 1;
+        return (b.customer.updatedAt || b.customer.createdAt).localeCompare(a.customer.updatedAt || a.customer.createdAt);
+      });
+  }, [customerFollowups]);
+
   // Smart default active queue tab so staff immediately see the most useful list
   const effectiveQueueTab: QueueTab =
     selectedQueueTab ??
@@ -481,6 +501,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       ? 'expiring'
       : upcomingFlights.length > 0
       ? 'flights'
+      : dueCustomerFollowups.length > 0
+      ? 'followups'
       : pendingCollections.items.length > 0
       ? 'unpaid'
       : 'recent');
@@ -619,6 +641,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>New Ticket</span>
+                </button>
+              )}
+              {onAddCustomer && (
+                <button
+                  type="button"
+                  onClick={onAddCustomer}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  title="Add customer lead to sales follow-up database"
+                >
+                  <Contact className="w-3.5 h-3.5 text-amber-600" />
+                  <span className="hidden sm:inline">Add Lead</span>
                 </button>
               )}
               <button
@@ -1042,7 +1075,16 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap tabular-nums">
-                          {comm.currency} {Number(comm.commissionAmount).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                          <div>
+                            {comm.currency} {Number(comm.commissionAmount).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                          </div>
+                          {(comm.commissionBasis === 'profit_percent' || comm.commissionBasis === 'sales_percent') &&
+                            comm.commissionRate !== undefined &&
+                            comm.commissionRate > 0 && (
+                              <div className="text-[10px] font-sans font-medium text-slate-500">
+                                {comm.commissionRate}% of {comm.commissionBasis === 'profit_percent' ? 'Profit' : 'Sale'}
+                              </div>
+                            )}
                         </td>
                         <td className={`py-2.5 px-3 font-semibold whitespace-nowrap ${statusColor}`}>
                           {comm.status}
@@ -1153,6 +1195,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setSelectedQueueTab('followups')}
+                className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  effectiveQueueTab === 'followups'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Sales Follow-ups ({dueCustomerFollowups.length})
+              </button>
+              <button
+                type="button"
                 onClick={() => setSelectedQueueTab('unpaid')}
                 className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                   effectiveQueueTab === 'unpaid'
@@ -1190,12 +1243,22 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onNavigateTab(effectiveQueueTab === 'flights' ? 'tickets' : 'visas')
+                  onNavigateTab(
+                    effectiveQueueTab === 'flights'
+                      ? 'tickets'
+                      : effectiveQueueTab === 'followups'
+                      ? 'customers'
+                      : 'visas'
+                  )
                 }
                 className="text-blue-600 hover:text-blue-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <span>
-                  {effectiveQueueTab === 'flights' ? 'All Air Tickets' : 'All Visas'}
+                  {effectiveQueueTab === 'flights'
+                    ? 'All Air Tickets'
+                    : effectiveQueueTab === 'followups'
+                    ? 'Customer Database'
+                    : 'All Visas'}
                 </span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
@@ -1409,6 +1472,77 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 2.5: Sales Follow-ups Due */}
+          {effectiveQueueTab === 'followups' && (
+            <div>
+              {dueCustomerFollowups.length === 0 ? (
+                <div className="py-12 px-4 text-center space-y-2.5">
+                  <Contact className="w-7 h-7 text-slate-300 mx-auto" />
+                  <div className="text-sm font-semibold text-slate-900">
+                    No pending sales follow-ups
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Add new leads or open the Customer Database to schedule calls and quotes.
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    {onAddCustomer && (
+                      <button
+                        type="button"
+                        onClick={onAddCustomer}
+                        className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                      >
+                        + Add Customer Lead
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('customers')}
+                      className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      Open Customer Database
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
+                  {dueCustomerFollowups.slice(0, 25).map(({ customer, due }) => (
+                    <div
+                      key={customer.id}
+                      onClick={() =>
+                        onOpenCustomerLog ? onOpenCustomerLog(customer) : onNavigateTab('customers')
+                      }
+                      className="px-4 py-3 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 truncate">
+                          {customer.fullName}
+                          {customer.companyName ? ` · ${customer.companyName}` : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {customer.interestedService}
+                          {customer.serviceDetails ? ` · ${customer.serviceDetails}` : ''}
+                          {customer.phone && customer.phone !== 'Add phone' ? ` · ${customer.phone}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0 text-right">
+                        <div>
+                          <div className={`font-mono text-[11px] tabular-nums ${due.toneClass}`}>
+                            {due.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {customer.stage} · {customer.priority}
+                          </div>
+                        </div>
+                        <span className="text-xs font-semibold text-blue-600">Follow Up</span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

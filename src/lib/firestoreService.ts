@@ -29,7 +29,8 @@ import {
   UserAccountStatus,
   CommissionBasis,
   CommissionStatus,
-  SalesCommission
+  SalesCommission,
+  CustomerFollowup
 } from '../types';
 
 const TICKETS_COLLECTION = 'tickets';
@@ -40,6 +41,7 @@ const SETTINGS_COLLECTION = 'settings';
 const USERS_COLLECTION = 'users';
 const USER_INVITES_COLLECTION = 'userInvites';
 const SALES_COMMISSIONS_COLLECTION = 'salesCommissions';
+const CUSTOMER_FOLLOWUPS_COLLECTION = 'customerFollowups';
 const COMPANY_PROFILE_DOC = 'companyProfile';
 const SYSTEM_INIT_DOC = 'systemInit';
 
@@ -300,6 +302,24 @@ export function subscribeToAllSalesCommissions(
     onUpdate(list);
   }, (error) => {
     logFirestoreSnapshotError(error, OperationType.LIST, SALES_COMMISSIONS_COLLECTION);
+    if (onError) onError(error);
+  });
+}
+
+// --- Customer Follow-up Database (Sales CRM) ---
+export function subscribeToCustomerFollowups(
+  onUpdate: (customers: CustomerFollowup[]) => void,
+  onError?: (err: Error) => void
+) {
+  return onSnapshot(collection(db, CUSTOMER_FOLLOWUPS_COLLECTION), (snapshot) => {
+    const list: CustomerFollowup[] = [];
+    snapshot.forEach((docSnap) => {
+      list.push(docSnap.data() as CustomerFollowup);
+    });
+    list.sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+    onUpdate(list);
+  }, (error) => {
+    logFirestoreSnapshotError(error, OperationType.LIST, CUSTOMER_FOLLOWUPS_COLLECTION);
     if (onError) onError(error);
   });
 }
@@ -788,6 +808,92 @@ export async function deleteSalesCommissionFromFirestore(id: string) {
   const path = `${SALES_COMMISSIONS_COLLECTION}/${id}`;
   try {
     await deleteDoc(doc(db, SALES_COMMISSIONS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function sanitizeCustomerFollowupPayload(customer: CustomerFollowup): CustomerFollowup {
+  const logs = Array.isArray(customer.followupLogs)
+    ? customer.followupLogs.slice(0, 100).map((l) => ({
+        id: String(l.id || `log-${Date.now()}`).slice(0, 128),
+        date: String(l.date || '').slice(0, 32),
+        channel: l.channel,
+        summary: String(l.summary || '').trim().slice(0, 500),
+        ...(l.outcome?.trim() ? { outcome: l.outcome.trim().slice(0, 200) } : {}),
+        ...(l.nextFollowupDate?.trim() ? { nextFollowupDate: l.nextFollowupDate.trim().slice(0, 32) } : {}),
+        byUserId: String(l.byUserId || '').slice(0, 128),
+        byUserName: String(l.byUserName || '').trim().slice(0, 120),
+      }))
+    : undefined;
+
+  const trimmedAssignedId = customer.assignedUserId?.trim();
+  const validAssignedId =
+    trimmedAssignedId && /^[a-zA-Z0-9_-]{1,128}$/.test(trimmedAssignedId)
+      ? trimmedAssignedId
+      : undefined;
+
+  return cleanUndefined({
+    id: String(customer.id).slice(0, 128),
+    fullName: String(customer.fullName || 'Customer').trim().slice(0, 120),
+    ...(customer.companyName?.trim() ? { companyName: customer.companyName.trim().slice(0, 120) } : {}),
+    customerType: customer.customerType === 'Agency' ? 'Agency' : 'Customer',
+    phone: String(customer.phone || 'N/A').trim().slice(0, 40),
+    ...(customer.whatsapp?.trim() ? { whatsapp: customer.whatsapp.trim().slice(0, 40) } : {}),
+    ...(customer.email?.trim() ? { email: customer.email.trim().slice(0, 254) } : {}),
+    ...(customer.nationality?.trim() ? { nationality: customer.nationality.trim().slice(0, 80) } : {}),
+    branch: customer.branch === 'Dubai' ? 'Dubai' : 'Negombo',
+    interestedService: customer.interestedService || 'Visa',
+    ...(customer.serviceDetails?.trim() ? { serviceDetails: customer.serviceDetails.trim().slice(0, 300) } : {}),
+    ...(customer.leadSource?.trim() ? { leadSource: customer.leadSource.trim().slice(0, 80) } : {}),
+    stage: customer.stage || 'New Lead',
+    priority: customer.priority || 'Warm',
+    ...(customer.estimatedValue !== undefined && !isNaN(Number(customer.estimatedValue))
+      ? { estimatedValue: Math.max(0, Number(customer.estimatedValue)) }
+      : {}),
+    currency: String(customer.currency || (customer.branch === 'Dubai' ? 'AED' : 'LKR')).trim().slice(0, 16) || 'AED',
+    ...(customer.nextFollowupDate?.trim() ? { nextFollowupDate: customer.nextFollowupDate.trim().slice(0, 32) } : {}),
+    ...(customer.lastContactedAt?.trim() ? { lastContactedAt: customer.lastContactedAt.trim().slice(0, 32) } : {}),
+    ...(validAssignedId ? { assignedUserId: validAssignedId } : {}),
+    ...(customer.assignedUserName?.trim() ? { assignedUserName: customer.assignedUserName.trim().slice(0, 120) } : {}),
+    ...(customer.notes?.trim() ? { notes: customer.notes.trim().slice(0, 2000) } : {}),
+    ...(logs && logs.length > 0 ? { followupLogs: logs } : {}),
+    ...(customer.linkedVisaId?.trim() ? { linkedVisaId: customer.linkedVisaId.trim().slice(0, 128) } : {}),
+    ...(customer.linkedTicketId?.trim() ? { linkedTicketId: customer.linkedTicketId.trim().slice(0, 128) } : {}),
+    createdAt: String(customer.createdAt || new Date().toISOString()).slice(0, 64),
+    updatedAt: String(customer.updatedAt || new Date().toISOString()).slice(0, 64),
+    createdBy: String(customer.createdBy || auth.currentUser?.uid || '').slice(0, 128),
+  });
+}
+
+export async function saveCustomerFollowupToFirestore(customer: CustomerFollowup) {
+  const path = `${CUSTOMER_FOLLOWUPS_COLLECTION}/${customer.id}`;
+  try {
+    const docRef = doc(db, CUSTOMER_FOLLOWUPS_COLLECTION, customer.id);
+    let payload = sanitizeCustomerFollowupPayload(customer);
+    try {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Partial<CustomerFollowup>;
+        payload = sanitizeCustomerFollowupPayload({
+          ...customer,
+          createdAt: existingData.createdAt || customer.createdAt,
+          createdBy: existingData.createdBy || customer.createdBy,
+        });
+      }
+    } catch {
+      // Proceed on fresh write
+    }
+    await setDoc(docRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCustomerFollowupFromFirestore(id: string) {
+  const path = `${CUSTOMER_FOLLOWUPS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, CUSTOMER_FOLLOWUPS_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

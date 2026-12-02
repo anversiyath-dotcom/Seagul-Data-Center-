@@ -417,3 +417,72 @@ export interface SalesCommission {
   updatedAt: string;
   createdBy: string;
 }
+
+export type CustomerLeadStage =
+  | 'New Lead'
+  | 'Contacted'
+  | 'Quote Sent'
+  | 'Negotiation'
+  | 'Follow-Up Due'
+  | 'Converted'
+  | 'Lost';
+
+export type CustomerLeadPriority = 'Hot' | 'Warm' | 'Cold';
+
+export type CustomerInterestedService =
+  | 'Visa'
+  | 'Air Ticket'
+  | 'Visa & Ticket'
+  | 'Tour Package'
+  | 'Corporate Account'
+  | 'Other';
+
+export type CustomerFollowupChannel =
+  | 'WhatsApp'
+  | 'Phone Call'
+  | 'Email'
+  | 'Walk-in'
+  | 'Meeting'
+  | 'Note';
+
+export interface CustomerFollowupLog {
+  id: string;
+  date: string; // YYYY-MM-DD HH:mm
+  channel: CustomerFollowupChannel;
+  summary: string;
+  outcome?: string;
+  nextFollowupDate?: string; // YYYY-MM-DD
+  byUserId: string;
+  byUserName: string;
+}
+
+export interface CustomerFollowup {
+  id: string;
+  fullName: string;
+  companyName?: string;
+  customerType: CustomerType; // 'Customer' | 'Agency'
+  phone: string;
+  whatsapp?: string;
+  email?: string;
+  nationality?: string;
+  branch: BranchOffice; // 'Dubai' | 'Negombo'
+  interestedService: CustomerInterestedService;
+  serviceDetails?: string;
+  leadSource?: string;
+  stage: CustomerLeadStage;
+  priority: CustomerLeadPriority;
+  estimatedValue?: number;
+  currency: string;
+  nextFollowupDate?: string; // YYYY-MM-DD
+  lastContactedAt?: string; // YYYY-MM-DD
+  assignedUserId?: string;
+  assignedUserName?: string;
+  notes?: string;
+  followupLogs?: CustomerFollowupLog[];
+  linkedVisaId?: string;
+  linkedTicketId?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+}
+

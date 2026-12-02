@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { TicketFollowup, TicketStatus, CustomerType, TicketPaymentStatus, Traveler, BranchOffice, BRANCH_CONFIG, VisaFollowup, UserAccount, SalesCommission } from '../types';
+import { TicketFollowup, TicketStatus, CustomerType, TicketPaymentStatus, Traveler, BranchOffice, BRANCH_CONFIG, VisaFollowup, UserAccount, SalesCommission, CommissionBasis, CustomerFollowup } from '../types';
 import { 
   X, Plus, Plane, DollarSign, Building2, User, Calendar, MapPin, Luggage, 
   AlertTriangle, ExternalLink, Edit3, Save, Upload, FileText, Sparkles, 
@@ -32,6 +32,7 @@ interface AddTicketModalProps {
   currentUser?: UserAccount | null;
   allUsers?: UserAccount[];
   onSaveCommission?: (commission: SalesCommission, options?: { preserveStatusIfExists?: boolean }) => void;
+  prefillCustomer?: CustomerFollowup | null;
 }
 
 export const AddTicketModal: React.FC<AddTicketModalProps> = ({
@@ -49,6 +50,7 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
   currentUser,
   allUsers = [],
   onSaveCommission,
+  prefillCustomer,
 }) => {
   const [branch, setBranch] = useState<BranchOffice>(editingTicket?.branch || defaultBranch || 'Negombo');
   const [ticketNumbersText, setTicketNumbersText] = useState('');
@@ -91,6 +93,8 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
 
   // Salesperson & Commission attribution state
   const [salesUserId, setSalesUserId] = useState<string>('');
+  const [salesCommissionBasis, setSalesCommissionBasis] = useState<CommissionBasis>('profit_percent');
+  const [salesCommissionPercent, setSalesCommissionPercent] = useState<string>('');
   const [salesCommissionInput, setSalesCommissionInput] = useState<string>('');
 
   const assignableUsers = useMemo(() => {
@@ -188,12 +192,23 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
         setGroupSize(editingTicket.groupSize || trvs.length);
       }
     } else {
-      const initialBranch = defaultBranch === 'Dubai' ? 'Dubai' : 'Negombo';
+      const initialBranch = prefillCustomer?.branch || (defaultBranch === 'Dubai' ? 'Dubai' : 'Negombo');
+      const leadNameUpper = prefillCustomer?.fullName?.trim().toUpperCase() || '';
+      const leadCustomer =
+        prefillCustomer?.companyName?.trim() ||
+        prefillCustomer?.fullName?.trim() ||
+        'Seagull Global';
+      const leadEstimate =
+        prefillCustomer?.estimatedValue !== undefined && prefillCustomer.estimatedValue > 0
+          ? String(prefillCustomer.estimatedValue)
+          : initialBranch === 'Dubai'
+          ? '1450'
+          : '125000';
       setBranch(initialBranch);
       setTicketNumbersText('');
       setPnr('');
-      setCustomer('Seagull Global');
-      setCustomerType('Agency');
+      setCustomer(leadCustomer);
+      setCustomerType(prefillCustomer?.customerType || 'Agency');
       setSupplier(initialBranch === 'Dubai' ? 'Musafir B2B' : 'AeroConnect Ltd');
       setAirline(initialBranch === 'Dubai' ? 'Emirates' : 'SriLankan Airlines');
       setFlightNo(initialBranch === 'Dubai' ? 'EK 653' : 'UL 225');
@@ -211,16 +226,16 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
       setBaggageAllowance('30 Kg');
       setReissueCategory('Standard Reissue');
       setStatus('Issued / Confirmed');
-      setTotalRefundable(initialBranch === 'Dubai' ? '1450' : '125000');
+      setTotalRefundable(leadEstimate);
       setCostPrice(initialBranch === 'Dubai' ? '1200' : '105000');
-      setSellingPrice(initialBranch === 'Dubai' ? '1450' : '125000');
+      setSellingPrice(leadEstimate);
       setCostPerPax(initialBranch === 'Dubai' ? '1200' : '105000');
-      setSellingPerPax(initialBranch === 'Dubai' ? '1450' : '125000');
-      setCurrency(initialBranch === 'Dubai' ? 'AED' : 'LKR');
+      setSellingPerPax(leadEstimate);
+      setCurrency(prefillCustomer?.currency || (initialBranch === 'Dubai' ? 'AED' : 'LKR'));
       setPaymentStatus('Pending');
       setRefundReason('New Flight Ticket Issued');
-      setComment('E-ticket confirmed and sent to passenger');
-      setTravelerName('MRS ARUMAKSAYAKKARALAGE / RASIKA');
+      setComment(prefillCustomer?.serviceDetails || prefillCustomer?.notes || 'E-ticket confirmed and sent to passenger');
+      setTravelerName(leadNameUpper || 'MRS ARUMAKSAYAKKARALAGE / RASIKA');
       setTicketAttachment(undefined);
       setTicketFileName(undefined);
       setIsGroupBooking(false);
@@ -228,10 +243,24 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
       setGroupSize(1);
       setPricingMode('per_pax');
       setGroupTravelers([
-        { id: `trv-${Date.now()}-1`, name: 'MRS ARUMAKSAYAKKARALAGE / RASIKA', ticketNo: '1572134128637' }
+        { id: `trv-${Date.now()}-1`, name: leadNameUpper || 'MRS ARUMAKSAYAKKARALAGE / RASIKA', ticketNo: '1572134128637' }
       ]);
     }
-    setSalesUserId(editingTicket?.salesUserId || '');
+    const targetSalesUid = editingTicket?.salesUserId || prefillCustomer?.assignedUserId || '';
+    setSalesUserId(targetSalesUid);
+    const matchedUser = targetSalesUid
+      ? assignableUsers.find((u) => u.uid === targetSalesUid)
+      : undefined;
+    setSalesCommissionBasis(
+      matchedUser?.commissionBasis && matchedUser.commissionBasis !== 'none'
+        ? matchedUser.commissionBasis
+        : 'profit_percent'
+    );
+    setSalesCommissionPercent(
+      !editingTicket && matchedUser?.commissionRate && matchedUser.commissionBasis !== 'fixed'
+        ? String(matchedUser.commissionRate)
+        : ''
+    );
     setSalesCommissionInput(
       editingTicket?.salesCommissionAmount !== undefined
         ? String(editingTicket.salesCommissionAmount)
@@ -241,7 +270,7 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
     setShowDuplicateError(false);
     setScanStatus(null);
     setIsScanningTicket(false);
-  }, [editingTicket, isOpen]);
+  }, [editingTicket, prefillCustomer, isOpen]);
 
   const applyParsedTicketData = (data: any) => {
     const {
@@ -645,6 +674,20 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
     }
   }, [isGroupBooking, pricingMode, costPrice, sellingPrice, costPerPax, sellingPerPax, totalRefundable, effectivePaxCount]);
 
+  useEffect(() => {
+    if (!salesUserId || salesCommissionBasis === 'fixed' || salesCommissionBasis === 'none') return;
+    if (salesCommissionPercent === '') return;
+    const pct = parseFloat(salesCommissionPercent);
+    if (isNaN(pct)) return;
+    const calc = calculateCommissionAmount(
+      salesCommissionBasis,
+      pct,
+      computedFinancials.totalSelling,
+      computedFinancials.profit
+    );
+    setSalesCommissionInput(String(calc));
+  }, [salesUserId, salesCommissionBasis, salesCommissionPercent, computedFinancials.totalSelling, computedFinancials.profit]);
+
   // Check for duplicate ticket entries
   const findDuplicateTicket = (): { ticket: TicketFollowup; reason: string } | null => {
     if (!existingTickets || !Array.isArray(existingTickets) || existingTickets.length === 0) return null;
@@ -772,6 +815,15 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
     const parsedSalesCommission = salesCommissionInput !== '' && !isNaN(parseFloat(salesCommissionInput))
       ? Math.max(0, Math.round(parseFloat(salesCommissionInput) * 100) / 100)
       : undefined;
+    const parsedPercentRate = salesCommissionPercent !== '' && !isNaN(parseFloat(salesCommissionPercent))
+      ? Math.max(0, parseFloat(salesCommissionPercent))
+      : undefined;
+    const effectiveCommissionBasis: CommissionBasis =
+      salesCommissionBasis === 'none' ? 'profit_percent' : salesCommissionBasis;
+    const effectiveCommissionRate =
+      effectiveCommissionBasis === 'fixed'
+        ? parsedSalesCommission
+        : parsedPercentRate ?? selectedSalesUser?.commissionRate;
 
     if (editingTicket && onUpdateTicket) {
       const updatedTicket: TicketFollowup = {
@@ -850,8 +902,8 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
           description: `Air Ticket · ${leadName} (${routeStr})`,
           saleAmount: finalSelling,
           profitAmount: finalProfit,
-          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
-          commissionRate: selectedSalesUser.commissionRate,
+          commissionBasis: effectiveCommissionBasis,
+          commissionRate: effectiveCommissionRate,
           commissionAmount: parsedSalesCommission,
           currency,
           status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
@@ -947,8 +999,8 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
           description: `Air Ticket · ${leadName} (${routeStr})`,
           saleAmount: finalSelling,
           profitAmount: finalProfit,
-          commissionBasis: selectedSalesUser.commissionBasis || 'fixed',
-          commissionRate: selectedSalesUser.commissionRate,
+          commissionBasis: effectiveCommissionBasis,
+          commissionRate: effectiveCommissionRate,
           commissionAmount: parsedSalesCommission,
           currency,
           status: currentUser.role === 'Admin' ? 'Approved' : 'Pending',
@@ -2237,13 +2289,13 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
               />
             </div>
 
-            {/* Salesperson & Commission Attribution */}
+            {/* Salesperson & Commission Attribution (%) */}
             {currentUser && (
-              <div className="pt-2.5 border-t border-slate-700/60 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+              <div className="pt-2.5 border-t border-slate-700/60 grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
                   <label className="font-bold text-slate-300 block mb-1 text-xs flex items-center gap-1">
                     <Percent className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Salesperson (Commission Attribution)</span>
+                    <span>Salesperson</span>
                   </label>
                   {currentUser.role === 'Admin' ? (
                     <select
@@ -2251,17 +2303,38 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                       onChange={(e) => {
                         const uid = e.target.value;
                         setSalesUserId(uid);
+                        if (!uid) {
+                          setSalesCommissionPercent('');
+                          setSalesCommissionInput('');
+                          return;
+                        }
                         const u = assignableUsers.find((usr) => usr.uid === uid);
+                        const basis: CommissionBasis =
+                          u?.commissionBasis && u.commissionBasis !== 'none'
+                            ? u.commissionBasis
+                            : 'profit_percent';
+                        setSalesCommissionBasis(basis);
                         if (u && u.commissionBasis && u.commissionBasis !== 'none' && (u.commissionRate || 0) > 0) {
+                          if (basis !== 'fixed') {
+                            setSalesCommissionPercent(String(u.commissionRate));
+                          } else {
+                            setSalesCommissionPercent('');
+                          }
                           const calc = calculateCommissionAmount(
-                            u.commissionBasis,
+                            basis,
                             u.commissionRate,
                             computedFinancials.totalSelling,
                             computedFinancials.profit
                           );
                           setSalesCommissionInput(String(calc));
-                        } else if (!uid) {
-                          setSalesCommissionInput('');
+                        } else if (salesCommissionPercent !== '' && basis !== 'fixed') {
+                          const calc = calculateCommissionAmount(
+                            basis,
+                            parseFloat(salesCommissionPercent) || 0,
+                            computedFinancials.totalSelling,
+                            computedFinancials.profit
+                          );
+                          setSalesCommissionInput(String(calc));
                         }
                       }}
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-semibold text-white text-xs cursor-pointer"
@@ -2282,12 +2355,21 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                       onClick={() => {
                         if (salesUserId) {
                           setSalesUserId('');
+                          setSalesCommissionPercent('');
                           setSalesCommissionInput('');
                         } else {
                           setSalesUserId(currentUser.uid);
+                          const basis: CommissionBasis =
+                            currentUser.commissionBasis && currentUser.commissionBasis !== 'none'
+                              ? currentUser.commissionBasis
+                              : 'profit_percent';
+                          setSalesCommissionBasis(basis);
                           if (currentUser.commissionBasis && currentUser.commissionBasis !== 'none' && (currentUser.commissionRate || 0) > 0) {
+                            if (basis !== 'fixed') {
+                              setSalesCommissionPercent(String(currentUser.commissionRate));
+                            }
                             const calc = calculateCommissionAmount(
-                              currentUser.commissionBasis,
+                              basis,
                               currentUser.commissionRate,
                               computedFinancials.totalSelling,
                               computedFinancials.profit
@@ -2307,9 +2389,69 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                   )}
                 </div>
 
-                <div>
+                <div className="sm:col-span-4">
                   <label className="font-bold text-slate-300 block mb-1 text-xs">
-                    Commission Amount ({currency})
+                    Commission %
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      disabled={!salesUserId}
+                      value={salesCommissionBasis}
+                      onChange={(e) => {
+                        const nextBasis = e.target.value as CommissionBasis;
+                        setSalesCommissionBasis(nextBasis);
+                        if (nextBasis !== 'fixed' && salesCommissionPercent !== '') {
+                          const calc = calculateCommissionAmount(
+                            nextBasis,
+                            parseFloat(salesCommissionPercent) || 0,
+                            computedFinancials.totalSelling,
+                            computedFinancials.profit
+                          );
+                          setSalesCommissionInput(String(calc));
+                        }
+                      }}
+                      className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-2 font-semibold text-white text-[11px] cursor-pointer disabled:opacity-50"
+                    >
+                      <option value="profit_percent">% Profit</option>
+                      <option value="sales_percent">% Sale</option>
+                      <option value="fixed">Fixed</option>
+                    </select>
+                    <div className="relative flex-1 min-w-[72px]">
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        disabled={!salesUserId || salesCommissionBasis === 'fixed'}
+                        value={salesCommissionPercent}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSalesCommissionPercent(val);
+                          const pct = parseFloat(val);
+                          if (val !== '' && !isNaN(pct)) {
+                            const calc = calculateCommissionAmount(
+                              salesCommissionBasis,
+                              pct,
+                              computedFinancials.totalSelling,
+                              computedFinancials.profit
+                            );
+                            setSalesCommissionInput(String(calc));
+                          } else if (val === '') {
+                            setSalesCommissionInput('');
+                          }
+                        }}
+                        placeholder={salesCommissionBasis === 'fixed' ? '—' : 'e.g. 10'}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-2.5 pr-6 py-2 font-mono font-bold text-emerald-300 text-xs disabled:opacity-50"
+                      />
+                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400 pointer-events-none">
+                        %
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="font-bold text-slate-300 block mb-1 text-xs">
+                    Amount ({currency})
                   </label>
                   <input
                     type="number"
@@ -2318,7 +2460,7 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                     disabled={!salesUserId}
                     value={salesCommissionInput}
                     onChange={(e) => setSalesCommissionInput(e.target.value)}
-                    placeholder={salesUserId ? '0.00' : 'Select salesperson first'}
+                    placeholder={salesUserId ? '0.00' : 'Select user'}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-mono font-bold text-emerald-300 text-xs disabled:opacity-50"
                   />
                 </div>

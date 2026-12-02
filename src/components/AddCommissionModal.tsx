@@ -55,7 +55,7 @@ export const AddCommissionModal: React.FC<AddCommissionModalProps> = ({
   const [description, setDescription] = useState<string>('');
   const [saleAmount, setSaleAmount] = useState<string>('');
   const [profitAmount, setProfitAmount] = useState<string>('');
-  const [commissionBasis, setCommissionBasis] = useState<CommissionBasis>('fixed');
+  const [commissionBasis, setCommissionBasis] = useState<CommissionBasis>('profit_percent');
   const [commissionRate, setCommissionRate] = useState<string>('');
   const [commissionAmount, setCommissionAmount] = useState<string>('');
   const [currency, setCurrency] = useState<string>(defaultBranch === 'Dubai' ? 'AED' : 'LKR');
@@ -119,7 +119,7 @@ export const AddCommissionModal: React.FC<AddCommissionModalProps> = ({
     const defaultBasis: CommissionBasis =
       initialUser?.commissionBasis && initialUser.commissionBasis !== 'none'
         ? initialUser.commissionBasis
-        : 'fixed';
+        : 'profit_percent';
     const defaultRate = initialUser?.commissionRate ? String(initialUser.commissionRate) : '';
 
     setCommissionBasis(defaultBasis);
@@ -148,7 +148,7 @@ export const AddCommissionModal: React.FC<AddCommissionModalProps> = ({
     setBranch(uBranch);
 
     const basis: CommissionBasis =
-      u.commissionBasis && u.commissionBasis !== 'none' ? u.commissionBasis : 'fixed';
+      u.commissionBasis && u.commissionBasis !== 'none' ? u.commissionBasis : 'profit_percent';
     const rateNum = u.commissionRate || 0;
     setCommissionBasis(basis);
     setCommissionRate(rateNum > 0 ? String(rateNum) : '');
@@ -560,7 +560,7 @@ export const AddCommissionModal: React.FC<AddCommissionModalProps> = ({
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Rule Basis
+                  Commission Basis
                 </label>
                 <select
                   value={commissionBasis}
@@ -571,28 +571,37 @@ export const AddCommissionModal: React.FC<AddCommissionModalProps> = ({
                   }}
                   className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold text-slate-800 cursor-pointer"
                 >
-                  <option value="fixed">Fixed</option>
-                  <option value="profit_percent">% Profit</option>
-                  <option value="sales_percent">% Sale</option>
+                  <option value="profit_percent">% of Net Profit</option>
+                  <option value="sales_percent">% of Sale Price</option>
+                  <option value="fixed">Fixed Amount</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  {commissionBasis === 'fixed' ? `Fixed (${currency})` : 'Rate (%)'}
+                  {commissionBasis === 'fixed' ? `Fixed (${currency})` : 'Commission (%)'}
                 </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={commissionRate}
-                  onChange={(e) => {
-                    setCommissionRate(e.target.value);
-                    recomputeCommission(commissionBasis, e.target.value, saleAmount, profitAmount);
-                  }}
-                  placeholder={commissionBasis === 'fixed' ? 'e.g. 50' : 'e.g. 10'}
-                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 tabular-nums"
-                />
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={commissionRate}
+                    onChange={(e) => {
+                      setCommissionRate(e.target.value);
+                      recomputeCommission(commissionBasis, e.target.value, saleAmount, profitAmount);
+                    }}
+                    placeholder={commissionBasis === 'fixed' ? 'e.g. 50' : 'e.g. 10'}
+                    className={`w-full py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-slate-900 tabular-nums ${
+                      commissionBasis !== 'fixed' ? 'pl-2.5 pr-6' : 'px-2.5'
+                    }`}
+                  />
+                  {commissionBasis !== 'fixed' && (
+                    <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400 pointer-events-none">
+                      %
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -600,6 +609,11 @@ export const AddCommissionModal: React.FC<AddCommissionModalProps> = ({
               <div>
                 <label className="block font-bold text-slate-800 mb-1">
                   Commission Amount ({currency}) *
+                  {commissionBasis !== 'fixed' && commissionRate && parseFloat(commissionRate) > 0 && (
+                    <span className="ml-1 text-[10px] font-semibold text-emerald-700">
+                      ({commissionRate}% of {commissionBasis === 'profit_percent' ? 'Profit' : 'Sale'})
+                    </span>
+                  )}
                 </label>
                 <input
                   type="number"

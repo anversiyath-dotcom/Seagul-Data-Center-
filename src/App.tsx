@@ -18,7 +18,8 @@ import {
   UserAccount,
   UserInvite,
   SalesCommission,
-  CommissionStatus
+  CommissionStatus,
+  CustomerFollowup
 } from './types';
 import { INITIAL_TICKETS, INITIAL_VISAS, INITIAL_COMMENTS } from './data/initialData';
 import { 
@@ -32,6 +33,9 @@ import {
   subscribeToAllUserInvites,
   subscribeToUserSalesCommissions,
   subscribeToAllSalesCommissions,
+  subscribeToCustomerFollowups,
+  saveCustomerFollowupToFirestore,
+  deleteCustomerFollowupFromFirestore,
   saveSalesCommissionToFirestore,
   updateSalesCommissionStatus,
   deleteSalesCommissionFromFirestore,
@@ -68,6 +72,9 @@ import { UserAccountsModal } from './components/UserAccountsModal';
 import { FinancialAccountingView } from './components/FinancialAccountingView';
 import { PassengerDossierTracker } from './components/PassengerDossierTracker';
 import { AddCommissionModal } from './components/AddCommissionModal';
+import { CustomerFollowupDatabaseView, getFollowupDateStatus } from './components/CustomerFollowupDatabaseView';
+import { CustomerFollowupModal } from './components/CustomerFollowupModal';
+import { LogFollowupModal } from './components/LogFollowupModal';
 
 export default function App() {
   // Firebase Auth & User Account state
@@ -80,10 +87,16 @@ export default function App() {
   const [allUserAccounts, setAllUserAccounts] = useState<UserAccount[]>([]);
   const [allUserInvites, setAllUserInvites] = useState<UserInvite[]>([]);
   const [commissions, setCommissions] = useState<SalesCommission[]>([]);
+  const [customerFollowups, setCustomerFollowups] = useState<CustomerFollowup[]>([]);
   const [isUserAccountsOpen, setIsUserAccountsOpen] = useState(false);
   const [isAddCommissionOpen, setIsAddCommissionOpen] = useState(false);
   const [preselectedCommissionUserId, setPreselectedCommissionUserId] = useState<string | null>(null);
   const [editingCommission, setEditingCommission] = useState<SalesCommission | null>(null);
+  const [isAddCustomerOpen, setIsAddCustomerOpen] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<CustomerFollowup | null>(null);
+  const [loggingCustomer, setLoggingCustomer] = useState<CustomerFollowup | null>(null);
+  const [convertingCustomerForVisa, setConvertingCustomerForVisa] = useState<CustomerFollowup | null>(null);
+  const [convertingCustomerForTicket, setConvertingCustomerForTicket] = useState<CustomerFollowup | null>(null);
   const pendingRegistrationRef = useRef<RegistrationFormData | null>(null);
   const unsubAccountRef = useRef<(() => void) | null>(null);
 
@@ -102,6 +115,7 @@ export default function App() {
     setAllUserAccounts([]);
     setAllUserInvites([]);
     setCommissions([]);
+    setCustomerFollowups([]);
     setTickets([]);
     setVisas([]);
     setComments([]);
@@ -110,7 +124,7 @@ export default function App() {
   };
 
   // Navigation & View state
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'tickets' | 'visas' | 'accounting' | 'tracker'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'tickets' | 'visas' | 'customers' | 'accounting' | 'tracker'>('dashboard');
   const [searchTerm, setSearchTerm] = useState('');
   const [trackerSearchQuery, setTrackerSearchQuery] = useState('');
 
@@ -357,12 +371,19 @@ export default function App() {
       }
     }, handleSyncError);
 
+    const unsubCustomerFollowups = subscribeToCustomerFollowups((fireCustomers) => {
+      if (Array.isArray(fireCustomers)) {
+        setCustomerFollowups(fireCustomers);
+      }
+    }, handleSyncError);
+
     return () => {
       unsubTickets();
       unsubVisas();
       unsubComments();
       unsubExpenses();
       unsubProfile();
+      unsubCustomerFollowups();
     };
   }, [authReady, firebaseUser?.uid, currentUserAccount?.status]);
 
@@ -382,9 +403,13 @@ export default function App() {
     tickets.forEach(t => {
       if (t.customer && t.customer.trim()) names.add(t.customer.trim());
     });
+    customerFollowups.forEach(c => {
+      if (c.companyName && c.companyName.trim()) names.add(c.companyName.trim());
+      else if (c.fullName && c.fullName.trim()) names.add(c.fullName.trim());
+    });
 
     return Array.from(names).sort();
-  }, [visas, tickets, companyProfile]);
+  }, [visas, tickets, customerFollowups, companyProfile]);
 
   // Branch Office Datasets and counts
   // All historical data entered belongs exclusively to Sri Lanka (Negombo) branch.
@@ -412,6 +437,18 @@ export default function App() {
   const negomboExpenses = React.useMemo(() => {
     return (expenses || []).filter(e => e.branch !== 'Dubai');
   }, [expenses]);
+
+  const branchScopedCustomerFollowups = React.useMemo(() => {
+    if (selectedBranch === 'Dubai') return customerFollowups.filter(c => c.branch === 'Dubai');
+    if (selectedBranch === 'Negombo') return customerFollowups.filter(c => c.branch === 'Negombo');
+    return customerFollowups;
+  }, [customerFollowups, selectedBranch]);
+
+  const dueFollowupsCount = React.useMemo(() => {
+    return branchScopedCustomerFollowups.filter(
+      (c) => getFollowupDateStatus(c.nextFollowupDate, c.stage).isDueOrOverdue
+    ).length;
+  }, [branchScopedCustomerFollowups]);
 
   // Filters
   const [selectedTicketStatusFilter, setSelectedTicketStatusFilter] = useState<string>('ALL');
@@ -475,6 +512,30 @@ export default function App() {
   const handleAddTicket = (newTicket: TicketFollowup) => {
     setTickets(prev => [newTicket, ...(Array.isArray(prev) ? prev : [])]);
     saveTicketToFirestore(newTicket);
+    if (convertingCustomerForTicket && currentUserAccount) {
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.split('T')[0];
+      const converted: CustomerFollowup = {
+        ...convertingCustomerForTicket,
+        stage: 'Converted',
+        linkedTicketId: newTicket.id,
+        lastContactedAt: todayIso,
+        followupLogs: [
+          {
+            id: `log-${Date.now()}`,
+            date: `${todayIso} ${new Date().toTimeString().slice(0, 5)}`,
+            channel: 'Note' as const,
+            summary: `Converted to Air Ticket booking (PNR ${newTicket.pnr || newTicket.id}).`,
+            byUserId: currentUserAccount.uid,
+            byUserName: currentUserAccount.displayName,
+          },
+          ...(convertingCustomerForTicket.followupLogs || []),
+        ].slice(0, 100),
+        updatedAt: nowIso,
+      };
+      handleSaveCustomerFollowup(converted);
+      setConvertingCustomerForTicket(null);
+    }
   };
 
   const handleUpdateTicket = (updatedTicket: TicketFollowup) => {
@@ -532,15 +593,43 @@ export default function App() {
   };
 
   // Visa CRUD operations
+  const markCustomerConvertedToVisa = (visaRecord: VisaFollowup) => {
+    if (!convertingCustomerForVisa || !currentUserAccount) return;
+    const nowIso = new Date().toISOString();
+    const todayIso = nowIso.split('T')[0];
+    const converted: CustomerFollowup = {
+      ...convertingCustomerForVisa,
+      stage: 'Converted',
+      linkedVisaId: visaRecord.id,
+      lastContactedAt: todayIso,
+      followupLogs: [
+        {
+          id: `log-${Date.now()}`,
+          date: `${todayIso} ${new Date().toTimeString().slice(0, 5)}`,
+          channel: 'Note' as const,
+          summary: `Converted to Visa application (${visaRecord.visaCategory} · ${visaRecord.passportNo || visaRecord.id}).`,
+          byUserId: currentUserAccount.uid,
+          byUserName: currentUserAccount.displayName,
+        },
+        ...(convertingCustomerForVisa.followupLogs || []),
+      ].slice(0, 100),
+      updatedAt: nowIso,
+    };
+    handleSaveCustomerFollowup(converted);
+    setConvertingCustomerForVisa(null);
+  };
+
   const handleAddVisa = (newVisa: VisaFollowup) => {
     setVisas(prev => [newVisa, ...(Array.isArray(prev) ? prev : [])]);
     saveVisaToFirestore(newVisa);
+    markCustomerConvertedToVisa(newVisa);
   };
 
   const handleAddBatchVisas = (newVisas: VisaFollowup[]) => {
     if (!newVisas || newVisas.length === 0) return;
     setVisas(prev => [...newVisas, ...(Array.isArray(prev) ? prev : [])]);
     newVisas.forEach(v => saveVisaToFirestore(v));
+    markCustomerConvertedToVisa(newVisas[0]);
   };
 
   const handleUpdateVisa = (updatedVisa: VisaFollowup) => {
@@ -700,6 +789,35 @@ export default function App() {
     await deleteSalesCommissionFromFirestore(id);
   };
 
+  // Customer Follow-up Database Handlers
+  const handleSaveCustomerFollowup = async (customer: CustomerFollowup) => {
+    setCustomerFollowups(prev => {
+      const exists = prev.some(c => c.id === customer.id);
+      const next = exists
+        ? prev.map(c => (c.id === customer.id ? customer : c))
+        : [customer, ...prev];
+      return next.sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+    });
+    await saveCustomerFollowupToFirestore(customer);
+  };
+
+  const handleBatchImportCustomers = async (batchList: CustomerFollowup[]) => {
+    if (!batchList.length) return;
+    setCustomerFollowups(prev => {
+      const existingIds = new Set(prev.map(c => c.id));
+      const newItems = batchList.filter(c => !existingIds.has(c.id));
+      return [...newItems, ...prev].sort((a, b) =>
+        (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)
+      );
+    });
+    await Promise.all(batchList.map(c => saveCustomerFollowupToFirestore(c)));
+  };
+
+  const handleDeleteCustomerFollowup = async (id: string) => {
+    setCustomerFollowups(prev => prev.filter(c => c.id !== id));
+    await deleteCustomerFollowupFromFirestore(id);
+  };
+
   // Map comment count
   const commentsCountMap = comments.reduce((acc, c) => {
     acc[c.targetId] = (acc[c.targetId] || 0) + 1;
@@ -753,11 +871,14 @@ export default function App() {
         }}
         onAddVisa={() => {
           setEditingVisa(null);
+          setConvertingCustomerForVisa(null);
           setIsAddVisaOpen(true);
         }}
         onResetData={handleResetData}
         ticketCount={tickets.length}
         visaCount={visas.length}
+        customerCount={branchScopedCustomerFollowups.length}
+        dueFollowupsCount={dueFollowupsCount}
         onLogout={handleLogout}
         onOpenCompanySettings={() => setIsCompanySettingsOpen(true)}
         onOpenUserAccounts={() => setIsUserAccountsOpen(true)}
@@ -872,6 +993,7 @@ export default function App() {
             visas={selectedBranch === 'Dubai' ? dubaiVisas : selectedBranch === 'Negombo' ? negomboVisas : visas}
             expenses={selectedBranch === 'Dubai' ? dubaiExpenses : selectedBranch === 'Negombo' ? negomboExpenses : expenses}
             commissions={commissions}
+            customerFollowups={branchScopedCustomerFollowups}
             currentUser={currentUserAccount}
             allUsers={allUserAccounts}
             selectedBranch={selectedBranch}
@@ -887,12 +1009,19 @@ export default function App() {
             onOpenVisaDetails={(v) => setDetailModalVisa(v)}
             onAddVisa={() => {
               setEditingVisa(null);
+              setConvertingCustomerForVisa(null);
               setIsAddVisaOpen(true);
             }}
             onAddTicket={() => {
               setEditingTicket(null);
+              setConvertingCustomerForTicket(null);
               setIsAddTicketOpen(true);
             }}
+            onAddCustomer={() => {
+              setEditingCustomer(null);
+              setIsAddCustomerOpen(true);
+            }}
+            onOpenCustomerLog={(cust) => setLoggingCustomer(cust)}
             onOpenAddCommission={(preselectedUid) => {
               setEditingCommission(null);
               setPreselectedCommissionUserId(preselectedUid || null);
@@ -905,6 +1034,39 @@ export default function App() {
             }}
             onUpdateCommissionStatus={handleUpdateCommissionStatus}
             onDeleteCommission={handleDeleteCommission}
+          />
+        )}
+
+        {activeTab === 'customers' && currentUserAccount && (
+          <CustomerFollowupDatabaseView
+            customers={customerFollowups}
+            visas={visas}
+            tickets={tickets}
+            selectedBranch={selectedBranch}
+            currentUser={currentUserAccount}
+            allUsers={allUserAccounts}
+            onSaveCustomer={handleSaveCustomerFollowup}
+            onBatchImportCustomers={handleBatchImportCustomers}
+            onDeleteCustomer={handleDeleteCustomerFollowup}
+            onAddCustomer={() => {
+              setEditingCustomer(null);
+              setIsAddCustomerOpen(true);
+            }}
+            onEditCustomer={(cust) => {
+              setEditingCustomer(cust);
+              setIsAddCustomerOpen(true);
+            }}
+            onOpenLogModal={(cust) => setLoggingCustomer(cust)}
+            onConvertToVisa={(cust) => {
+              setEditingVisa(null);
+              setConvertingCustomerForVisa(cust);
+              setIsAddVisaOpen(true);
+            }}
+            onConvertToTicket={(cust) => {
+              setEditingTicket(null);
+              setConvertingCustomerForTicket(cust);
+              setIsAddTicketOpen(true);
+            }}
           />
         )}
 
@@ -1121,9 +1283,11 @@ export default function App() {
         onClose={() => {
           setIsAddTicketOpen(false);
           setEditingTicket(null);
+          setConvertingCustomerForTicket(null);
         }}
         onAddTicket={handleAddTicket}
         editingTicket={editingTicket}
+        prefillCustomer={convertingCustomerForTicket}
         onUpdateTicket={handleUpdateTicket}
         recordedAgencies={recordedAgencies}
         existingTickets={tickets}
@@ -1149,10 +1313,12 @@ export default function App() {
         onClose={() => {
           setIsAddVisaOpen(false);
           setEditingVisa(null);
+          setConvertingCustomerForVisa(null);
         }}
         onAddVisa={handleAddVisa}
         onAddBatchVisas={handleAddBatchVisas}
         editingVisa={editingVisa}
+        prefillCustomer={convertingCustomerForVisa}
         onUpdateVisa={handleUpdateVisa}
         recordedAgencies={recordedAgencies}
         existingVisas={visas}
@@ -1225,6 +1391,30 @@ export default function App() {
           editingCommission={editingCommission}
           defaultBranch={selectedBranch === 'Dubai' ? 'Dubai' : 'Negombo'}
           onSaveCommission={handleSaveCommission}
+        />
+      )}
+
+      {currentUserAccount && (
+        <CustomerFollowupModal
+          isOpen={isAddCustomerOpen}
+          onClose={() => {
+            setIsAddCustomerOpen(false);
+            setEditingCustomer(null);
+          }}
+          onSave={handleSaveCustomerFollowup}
+          editingCustomer={editingCustomer}
+          defaultBranch={selectedBranch === 'Dubai' ? 'Dubai' : 'Negombo'}
+          currentUser={currentUserAccount}
+          allUsers={allUserAccounts}
+        />
+      )}
+
+      {currentUserAccount && (
+        <LogFollowupModal
+          customer={loggingCustomer}
+          onClose={() => setLoggingCustomer(null)}
+          onSaveUpdate={handleSaveCustomerFollowup}
+          currentUser={currentUserAccount}
         />
       )}
 
