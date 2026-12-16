@@ -1,4 +1,20 @@
 import { ALL_NATIONALITIES } from '../data/nationalities';
+import {
+  compressAttachmentDataUrl,
+  optimizeImageForOcr,
+  getDataUrlByteSize,
+  formatFileSizeKB,
+  MAX_STORAGE_ATTACHMENT_BYTES,
+  TARGET_STORAGE_ATTACHMENT_BYTES,
+} from './documentCompression';
+
+export {
+  compressAttachmentDataUrl,
+  getDataUrlByteSize,
+  formatFileSizeKB,
+  MAX_STORAGE_ATTACHMENT_BYTES,
+  TARGET_STORAGE_ATTACHMENT_BYTES,
+};
 
 /**
  * Utility functions for handling GitHub URLs, raw image links, and Machine Readable Zone (MRZ) passport data
@@ -380,12 +396,21 @@ export function inferDocumentMimeType(file: File): string {
 }
 
 /**
- * Reads an uploaded document/image as a Data URL and resizes oversized raster images (>900KB or >1800px)
- * so AI OCR extraction is fast and reliable and attachments stay within Firestore document limits.
+ * Reads an uploaded document/image as a Data URL and compresses both PDFs and images
+ * (JPG, PNG, WebP) to <= 100 KB (target 95 KB) for storage before saving, while also
+ * returning an OCR-ready Data URL for accurate AI extraction.
  */
 export async function readAndOptimizeDocumentFile(
   file: File
-): Promise<{ dataUrl: string; mimeType: string }> {
+): Promise<{
+  dataUrl: string;
+  mimeType: string;
+  ocrDataUrl: string;
+  ocrMimeType: string;
+  originalBytes: number;
+  compressedBytes: number;
+  wasCompressed: boolean;
+}> {
   const mimeType = inferDocumentMimeType(file);
 
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
@@ -395,51 +420,35 @@ export async function readAndOptimizeDocumentFile(
     reader.readAsDataURL(file);
   });
 
-  if (!mimeType.startsWith('image/') || mimeType === 'image/svg+xml') {
-    return { dataUrl: rawDataUrl, mimeType };
-  }
+  // Prepare crisp OCR version for AI extraction (images <= 700 KB, PDFs kept raw for multi-page fidelity)
+  const ocrVersion = await optimizeImageForOcr(rawDataUrl, mimeType);
 
-  // Only compress if larger than ~750KB or potentially huge mobile dimensions
-  if (file.size <= 750 * 1024) {
-    return { dataUrl: rawDataUrl, mimeType };
-  }
+  // Compress PDF or image to <= 100 KB (target 95 KB) before saving
+  const compressed = await compressAttachmentDataUrl(rawDataUrl, TARGET_STORAGE_ATTACHMENT_BYTES);
 
-  try {
-    const optimizedDataUrl = await new Promise<string>((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const MAX_DIM = 1800;
-        let { width, height } = img;
-        if (width <= MAX_DIM && height <= MAX_DIM && file.size <= 1.2 * 1024 * 1024) {
-          resolve(rawDataUrl);
-          return;
-        }
-        if (width > MAX_DIM || height > MAX_DIM) {
-          const ratio = Math.min(MAX_DIM / width, MAX_DIM / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawDataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        const compressed = canvas.toDataURL('image/jpeg', 0.88);
-        resolve(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
-      };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
-    });
+  return {
+    dataUrl: compressed.dataUrl,
+    mimeType: compressed.mimeType || mimeType,
+    ocrDataUrl: ocrVersion.dataUrl,
+    ocrMimeType: ocrVersion.mimeType,
+    originalBytes: compressed.originalBytes || file.size,
+    compressedBytes: compressed.compressedBytes,
+    wasCompressed: compressed.wasCompressed,
+  };
+}
 
-    const detected = optimizedDataUrl.match(/^data:([^;]+);base64,/i)?.[1] || mimeType;
-    return { dataUrl: optimizedDataUrl, mimeType: detected };
-  } catch {
-    return { dataUrl: rawDataUrl, mimeType };
-  }
+/**
+ * Reads any fetched Blob (e.g. from GitHub URL fallback) and compresses PDFs/images to <= 100 KB.
+ */
+export async function readAndCompressBlob(blob: Blob): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve((e.target?.result as string) || '');
+    reader.onerror = () => reject(new Error('Failed to read fetched file.'));
+    reader.readAsDataURL(blob);
+  });
+  const compressed = await compressAttachmentDataUrl(rawDataUrl, TARGET_STORAGE_ATTACHMENT_BYTES);
+  return compressed.dataUrl;
 }
 
 /**

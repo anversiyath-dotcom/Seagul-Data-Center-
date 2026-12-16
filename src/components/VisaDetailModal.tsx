@@ -8,7 +8,12 @@ import {
   Wallet, TrendingUp, Coins, Percent, Camera, Upload, ScanLine
 } from 'lucide-react';
 import { getVisaStatusBadgeClass, computeValidityText } from '../utils/helpers';
-import { normalizeToFullDate } from '../utils/imageUrlHelpers';
+import {
+  normalizeToFullDate,
+  readAndOptimizeDocumentFile,
+  getDataUrlByteSize,
+  formatFileSizeKB,
+} from '../utils/imageUrlHelpers';
 import { getNationalityFlag } from '../data/nationalities';
 import { IcpTrackerModal } from './IcpTrackerModal';
 import { VisaRecordingReceiptPrint } from './VisaRecordingReceiptPrint';
@@ -73,7 +78,7 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
 
   const validity = computeValidityText(visa.expiryDate || visa.passportExpiry);
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -82,16 +87,16 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64 = reader.result as string;
+    try {
+      const { dataUrl } = await readAndOptimizeDocumentFile(file);
       onUpdateVisa({
         ...visa,
-        photoAttachment: base64,
+        photoAttachment: dataUrl,
         photoFileName: file.name
       });
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      // ignore read errors
+    }
   };
 
   const handleRemovePhoto = () => {
@@ -849,7 +854,7 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
                       </div>
                       {visa.passportAttachment && (
                         <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">
-                          Attached
+                          Attached{visa.passportAttachment.startsWith('data:') ? ` · ${formatFileSizeKB(getDataUrlByteSize(visa.passportAttachment))}` : ''}
                         </span>
                       )}
                     </div>
@@ -891,7 +896,10 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
                     <div className="flex items-center space-x-2 pt-3 border-t border-slate-200">
                       <a
                         href={visa.passportAttachment}
-                        download={`Passport_${visa.passportNo}.jpg`}
+                        download={
+                          visa.passportFileName ||
+                          `Passport_${visa.passportNo}.${visa.passportAttachment.startsWith('data:application/pdf') ? 'pdf' : 'jpg'}`
+                        }
                         className="flex-1 inline-flex items-center justify-center space-x-1 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-2xs transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -911,7 +919,7 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
                       </div>
                       {visa.visaAttachment && (
                         <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">
-                          Attached
+                          Attached{visa.visaAttachment.startsWith('data:') ? ` · ${formatFileSizeKB(getDataUrlByteSize(visa.visaAttachment))}` : ''}
                         </span>
                       )}
                     </div>
@@ -953,7 +961,10 @@ export const VisaDetailModal: React.FC<VisaDetailModalProps> = ({
                     <div className="flex items-center space-x-2 pt-3 border-t border-slate-200">
                       <a
                         href={visa.visaAttachment}
-                        download={`Visa_${visa.passportNo}.jpg`}
+                        download={
+                          visa.visaFileName ||
+                          `Visa_${visa.passportNo}.${visa.visaAttachment.startsWith('data:application/pdf') ? 'pdf' : 'jpg'}`
+                        }
                         className="flex-1 inline-flex items-center justify-center space-x-1 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />

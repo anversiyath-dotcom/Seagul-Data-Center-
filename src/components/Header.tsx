@@ -15,6 +15,7 @@ interface HeaderProps {
   visaCount: number;
   customerCount?: number;
   dueFollowupsCount?: number;
+  pendingToSendCount?: number;
   onLogout?: () => void;
   onOpenCompanySettings?: () => void;
   onOpenUserAccounts?: () => void;
@@ -41,6 +42,7 @@ export const Header: React.FC<HeaderProps> = ({
   visaCount,
   customerCount = 0,
   dueFollowupsCount = 0,
+  pendingToSendCount = 0,
   onLogout,
   onOpenCompanySettings,
   onOpenUserAccounts,
@@ -275,11 +277,15 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Contact className="w-3.5 h-3.5 text-amber-300" />
               <span>Customers</span>
-              {customerCount > 0 && (
+              {pendingToSendCount > 0 ? (
+                <span className="text-[11px] font-mono font-bold text-amber-300 tabular-nums">
+                  ({pendingToSendCount} to send{customerCount > 0 ? ` · ${customerCount}` : ''})
+                </span>
+              ) : customerCount > 0 ? (
                 <span className="text-[11px] font-mono opacity-80 tabular-nums">
                   ({dueFollowupsCount > 0 ? `${dueFollowupsCount} due · ${customerCount}` : customerCount})
                 </span>
-              )}
+              ) : null}
             </button>
 
             <button

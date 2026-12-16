@@ -30,11 +30,14 @@ import {
   Trash2,
   Edit2,
   Contact,
+  Send,
+  MessageCircle,
+  Clock,
 } from 'lucide-react';
 import { VisaExpirationsChart } from './VisaExpirationsChart';
 import { normalizeToFullDate } from '../utils/imageUrlHelpers';
 import { getNationalityFlag } from '../data/nationalities';
-import { getFollowupDateStatus } from './CustomerFollowupDatabaseView';
+import { getFollowupDateStatus, isCustomerPendingToSend } from './CustomerFollowupDatabaseView';
 
 interface DashboardOverviewProps {
   tickets: TicketFollowup[];
@@ -56,6 +59,7 @@ interface DashboardOverviewProps {
   onAddTicket?: () => void;
   onAddCustomer?: () => void;
   onOpenCustomerLog?: (customer: CustomerFollowup) => void;
+  onSaveCustomerFollowup?: (customer: CustomerFollowup) => Promise<void> | void;
   onPopulateDubaiData?: () => void;
   onOpenAddCommission?: (preselectedUid?: string) => void;
   onEditCommission?: (commission: SalesCommission) => void;
@@ -86,6 +90,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onAddTicket,
   onAddCustomer,
   onOpenCustomerLog,
+  onSaveCustomerFollowup,
   onPopulateDubaiData,
   onOpenAddCommission,
   onEditCommission,
@@ -483,11 +488,66 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       .sort((a, b) => b.visas + b.tickets - (a.visas + a.tickets));
   }, [visas, tickets]);
 
+  const pendingToSendCustomers = useMemo(() => {
+    const priorityRank: Record<string, number> = { Hot: 0, Warm: 1, Cold: 2 };
+    return (customerFollowups || [])
+      .filter((c) => isCustomerPendingToSend(c))
+      .sort((a, b) => {
+        const aDue = getFollowupDateStatus(a.nextFollowupDate, a.stage);
+        const bDue = getFollowupDateStatus(b.nextFollowupDate, b.stage);
+        if (aDue.isOverdue !== bDue.isOverdue) return aDue.isOverdue ? -1 : 1;
+        const pDiff = (priorityRank[a.priority] ?? 2) - (priorityRank[b.priority] ?? 2);
+        if (pDiff !== 0) return pDiff;
+        return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
+      });
+  }, [customerFollowups]);
+
+  const handleMarkCustomerSent = (customer: CustomerFollowup) => {
+    if (!onSaveCustomerFollowup) return;
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    const todayIso = `${y}-${m}-${day}`;
+    const dateStamp = `${todayIso} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+    const itemDesc = customer.pendingSendItem?.trim() || customer.interestedService;
+    const updated: CustomerFollowup = {
+      ...customer,
+      stage: customer.stage === 'Pending to Send' ? 'Quote Sent' : customer.stage,
+      pendingToSend: false,
+      lastContactedAt: todayIso,
+      followupLogs: [
+        {
+          id: `log-${Date.now()}`,
+          date: dateStamp,
+          channel: 'WhatsApp' as const,
+          summary: `Sent ${itemDesc} to customer.`,
+          byUserId: currentUser?.uid || '',
+          byUserName: currentUser?.displayName || 'Staff',
+        },
+        ...(customer.followupLogs || []),
+      ].slice(0, 100),
+      updatedAt: now.toISOString(),
+    };
+    delete updated.pendingSendItem;
+    onSaveCustomerFollowup(updated);
+  };
+
   const dueCustomerFollowups = useMemo(() => {
     return (customerFollowups || [])
-      .map((c) => ({ customer: c, due: getFollowupDateStatus(c.nextFollowupDate, c.stage) }))
-      .filter(({ customer, due }) => due.isDueOrOverdue || customer.stage === 'New Lead' || customer.stage === 'Follow-Up Due')
+      .map((c) => ({
+        customer: c,
+        due: getFollowupDateStatus(c.nextFollowupDate, c.stage),
+        pendingSend: isCustomerPendingToSend(c),
+      }))
+      .filter(
+        ({ customer, due, pendingSend }) =>
+          pendingSend || due.isDueOrOverdue || customer.stage === 'New Lead' || customer.stage === 'Follow-Up Due'
+      )
       .sort((a, b) => {
+        if (a.pendingSend !== b.pendingSend) return a.pendingSend ? -1 : 1;
         if (a.due.isOverdue !== b.due.isOverdue) return a.due.isOverdue ? -1 : 1;
         if (a.due.isDueOrOverdue !== b.due.isDueOrOverdue) return a.due.isDueOrOverdue ? -1 : 1;
         return (b.customer.updatedAt || b.customer.createdAt).localeCompare(a.customer.updatedAt || a.customer.createdAt);
@@ -869,7 +929,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             <div className="mt-1.5 flex items-baseline justify-between gap-2">
               <span
                 className={`text-2xl font-bold font-mono ${
-                  dueCustomerFollowups.some((item) => item.due.isOverdue)
+                  pendingToSendCustomers.length > 0 || dueCustomerFollowups.some((item) => item.due.isOverdue)
                     ? 'text-red-600'
                     : dueCustomerFollowups.length > 0
                     ? 'text-amber-600'
@@ -879,12 +939,111 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 {dueCustomerFollowups.length}
               </span>
               <span className="text-[11px] font-medium text-slate-500 shrink-0 tabular-nums">
-                {dueCustomerFollowups.length > 0 ? 'Due & new leads' : 'All caught up'}
+                {pendingToSendCustomers.length > 0
+                  ? `${pendingToSendCustomers.length} pending to send`
+                  : dueCustomerFollowups.length > 0
+                  ? 'Due & new leads'
+                  : 'All caught up'}
               </span>
             </div>
           </button>
         )}
       </div>
+
+      {/* 2.2 Pending to Send Customers Alert Panel (Visible on BOTH User & Admin Dashboards) */}
+      {pendingToSendCustomers.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Send className="w-4 h-4 text-amber-700 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-xs font-bold text-amber-950">
+                  Customer Follow-up Database · Pending to Send ({pendingToSendCustomers.length})
+                </h2>
+                <p className="text-[11px] text-amber-800">
+                  Action required — customers waiting for a quotation, visa copy, ticket, or document.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('customers')}
+              className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Open Customer Database</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="divide-y divide-amber-200/70 max-h-64 overflow-y-auto bg-white">
+            {pendingToSendCustomers.map((customer) => {
+              const cleanWa = (customer.whatsapp || customer.phone || '').replace(/[^0-9]/g, '');
+              return (
+                <div
+                  key={`dash-pend-${customer.id}`}
+                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-amber-50/50 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-bold text-slate-900">{customer.fullName}</span>
+                      {customer.companyName && (
+                        <span className="text-slate-500">· {customer.companyName}</span>
+                      )}
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 rounded text-[10px] font-bold">
+                        <Clock className="w-2.5 h-2.5" />
+                        <span>To Send: {customer.pendingSendItem || customer.interestedService}</span>
+                      </span>
+                      <span className="text-[11px] text-slate-500">· {customer.branch}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      Owner:{' '}
+                      <span className="font-medium text-slate-700">
+                        {customer.assignedUserName || 'Unassigned'}
+                      </span>
+                      {customer.phone && customer.phone !== 'Add phone' ? ` · ${customer.phone}` : ''}
+                      {customer.serviceDetails ? ` · ${customer.serviceDetails}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {cleanWa.length >= 7 && (
+                      <a
+                        href={`https://wa.me/${cleanWa}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-semibold"
+                      >
+                        <MessageCircle className="w-3 h-3" />
+                        <span>WhatsApp</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenCustomerLog ? onOpenCustomerLog(customer) : onNavigateTab('customers')
+                      }
+                      className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-md text-[11px] font-semibold cursor-pointer"
+                    >
+                      Follow Up
+                    </button>
+                    {onSaveCustomerFollowup && (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkCustomerSent(customer)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-md text-[11px] font-semibold cursor-pointer"
+                        title="Mark pending item as sent to customer"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>Mark Sent</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 2.5 Sales Commission Panel (Visible to every user for their own commission + Team view for Admin) */}
       {currentUser && (
@@ -1539,18 +1698,27 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
-                  {dueCustomerFollowups.slice(0, 25).map(({ customer, due }) => (
+                  {dueCustomerFollowups.slice(0, 25).map(({ customer, due, pendingSend }) => (
                     <div
                       key={customer.id}
                       onClick={() =>
                         onOpenCustomerLog ? onOpenCustomerLog(customer) : onNavigateTab('customers')
                       }
-                      className="px-4 py-3 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-between gap-3"
+                      className={`px-4 py-3 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                        pendingSend ? 'bg-amber-50/40' : ''
+                      }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 truncate">
-                          {customer.fullName}
-                          {customer.companyName ? ` · ${customer.companyName}` : ''}
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-900">
+                          <span className="truncate">
+                            {customer.fullName}
+                            {customer.companyName ? ` · ${customer.companyName}` : ''}
+                          </span>
+                          {pendingSend && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 rounded text-[10px] font-bold shrink-0">
+                              Pending to Send{customer.pendingSendItem ? `: ${customer.pendingSendItem}` : ''}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           {customer.interestedService}
@@ -1568,6 +1736,18 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                             {customer.stage} · {customer.priority}
                           </div>
                         </div>
+                        {pendingSend && onSaveCustomerFollowup && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleMarkCustomerSent(customer);
+                            }}
+                            className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold cursor-pointer"
+                          >
+                            Mark Sent
+                          </button>
+                        )}
                         <span className="text-xs font-semibold text-blue-600">Follow Up</span>
                       </div>
                     </div>

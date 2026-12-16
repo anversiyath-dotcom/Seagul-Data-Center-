@@ -25,6 +25,8 @@ import {
   CalendarClock,
   Flame,
   CheckCircle2,
+  Send,
+  Clock,
 } from 'lucide-react';
 import { getNationalityFlag } from '../data/nationalities';
 
@@ -45,10 +47,11 @@ interface CustomerFollowupDatabaseViewProps {
   onConvertToTicket: (customer: CustomerFollowup) => void;
 }
 
-type StageFilterTab = 'ALL' | 'DUE' | 'HOT' | CustomerLeadStage;
+type StageFilterTab = 'ALL' | 'PENDING_SEND' | 'DUE' | 'HOT' | CustomerLeadStage;
 
 const ALL_STAGES: CustomerLeadStage[] = [
   'New Lead',
+  'Pending to Send',
   'Contacted',
   'Quote Sent',
   'Negotiation',
@@ -56,6 +59,13 @@ const ALL_STAGES: CustomerLeadStage[] = [
   'Converted',
   'Lost',
 ];
+
+export function isCustomerPendingToSend(c: CustomerFollowup): boolean {
+  if (c.stage === 'Converted' || c.stage === 'Lost') {
+    return Boolean(c.pendingToSend);
+  }
+  return Boolean(c.pendingToSend) || c.stage === 'Pending to Send';
+}
 
 function getTodayIso(): string {
   const d = new Date();
@@ -144,15 +154,28 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
     return customers.filter((c) => c.branch === selectedBranch);
   }, [customers, selectedBranch]);
 
+  const pendingToSendCustomers = useMemo(() => {
+    return branchScopedCustomers
+      .filter((c) => isCustomerPendingToSend(c))
+      .sort((a, b) => {
+        const aDue = getFollowupDateStatus(a.nextFollowupDate, a.stage);
+        const bDue = getFollowupDateStatus(b.nextFollowupDate, b.stage);
+        if (aDue.isOverdue !== bDue.isOverdue) return aDue.isOverdue ? -1 : 1;
+        return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
+      });
+  }, [branchScopedCustomers]);
+
   const metrics = useMemo(() => {
     let dueCount = 0;
     let overdueCount = 0;
     let hotCount = 0;
     let convertedCount = 0;
     let activeCount = 0;
+    let pendingToSendCount = 0;
     const pipelineByCurrency: Record<string, number> = {};
 
     branchScopedCustomers.forEach((c) => {
+      if (isCustomerPendingToSend(c)) pendingToSendCount++;
       const due = getFollowupDateStatus(c.nextFollowupDate, c.stage);
       if (due.isDueOrOverdue) dueCount++;
       if (due.isOverdue) overdueCount++;
@@ -179,6 +202,7 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
     return {
       total: branchScopedCustomers.length,
       activeCount,
+      pendingToSendCount,
       dueCount,
       overdueCount,
       hotCount,
@@ -283,7 +307,9 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
     const q = searchQuery.trim().toLowerCase();
     return branchScopedCustomers
       .filter((c) => {
-        if (stageTab === 'DUE') {
+        if (stageTab === 'PENDING_SEND') {
+          if (!isCustomerPendingToSend(c)) return false;
+        } else if (stageTab === 'DUE') {
           if (!getFollowupDateStatus(c.nextFollowupDate, c.stage).isDueOrOverdue) return false;
         } else if (stageTab === 'HOT') {
           if (c.priority !== 'Hot' || c.stage === 'Lost' || c.stage === 'Converted') return false;
@@ -309,6 +335,7 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
           c.nationality,
           c.interestedService,
           c.serviceDetails,
+          c.pendingSendItem,
           c.assignedUserName,
           c.notes,
         ]
@@ -318,6 +345,9 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
         return haystack.includes(q);
       })
       .sort((a, b) => {
+        const aPend = isCustomerPendingToSend(a);
+        const bPend = isCustomerPendingToSend(b);
+        if (aPend !== bPend) return aPend ? -1 : 1;
         const aDue = getFollowupDateStatus(a.nextFollowupDate, a.stage);
         const bDue = getFollowupDateStatus(b.nextFollowupDate, b.stage);
         if (aDue.isOverdue !== bDue.isOverdue) return aDue.isOverdue ? -1 : 1;
@@ -337,6 +367,50 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
     onSaveCustomer({
       ...c,
       stage: newStage,
+      pendingToSend:
+        newStage === 'Pending to Send'
+          ? true
+          : newStage === 'Quote Sent' || newStage === 'Converted' || newStage === 'Lost'
+          ? false
+          : c.pendingToSend,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleMarkSent = (c: CustomerFollowup) => {
+    const now = new Date();
+    const todayIso = getTodayIso();
+    const dateStamp = `${todayIso} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+    const itemDesc = c.pendingSendItem?.trim() || c.interestedService;
+    const sentLog = {
+      id: `log-${Date.now()}`,
+      date: dateStamp,
+      channel: 'WhatsApp' as const,
+      summary: `Sent ${itemDesc} to customer.`,
+      byUserId: currentUser.uid,
+      byUserName: currentUser.displayName,
+    };
+    const nextStage: CustomerLeadStage =
+      c.stage === 'Pending to Send' ? 'Quote Sent' : c.stage;
+    const updated: CustomerFollowup = {
+      ...c,
+      stage: nextStage,
+      pendingToSend: false,
+      lastContactedAt: todayIso,
+      followupLogs: [sentLog, ...(c.followupLogs || [])].slice(0, 100),
+      updatedAt: now.toISOString(),
+    };
+    delete updated.pendingSendItem;
+    onSaveCustomer(updated);
+  };
+
+  const handleMarkPendingToSend = (c: CustomerFollowup) => {
+    onSaveCustomer({
+      ...c,
+      pendingToSend: true,
+      pendingSendItem: c.pendingSendItem || `${c.interestedService} Quote / Document`,
       updatedAt: new Date().toISOString(),
     });
   };
@@ -404,6 +478,88 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
         </div>
       )}
 
+      {/* Pending to Send Highlight Banner (Always visible to both User & Admin when any exist) */}
+      {pendingToSendCustomers.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Send className="w-4 h-4 text-amber-700 shrink-0" />
+              <div>
+                <h2 className="text-xs font-bold text-amber-950">
+                  Pending to Send to Customer ({pendingToSendCustomers.length})
+                </h2>
+                <p className="text-[11px] text-amber-800">
+                  These customers are waiting for a quote, visa copy, ticket, or document to be sent.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStageTab(stageTab === 'PENDING_SEND' ? 'ALL' : 'PENDING_SEND')}
+              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {stageTab === 'PENDING_SEND' ? 'Show All Customers' : `View All Pending (${pendingToSendCustomers.length})`}
+            </button>
+          </div>
+          <div className="divide-y divide-amber-200/60 max-h-56 overflow-y-auto bg-white/80">
+            {pendingToSendCustomers.slice(0, 6).map((c) => {
+              const cleanWa = (c.whatsapp || c.phone || '').replace(/[^0-9]/g, '');
+              return (
+                <div
+                  key={`pend-${c.id}`}
+                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-amber-50/50 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-bold text-slate-900">{c.fullName}</span>
+                      {c.companyName && <span className="text-slate-500">· {c.companyName}</span>}
+                      <span className="text-[11px] font-semibold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                        To Send: {c.pendingSendItem || c.interestedService}
+                      </span>
+                      <span className="text-[11px] text-slate-500">· {c.branch}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      Owner: <span className="font-medium text-slate-700">{c.assignedUserName || 'Unassigned'}</span>
+                      {c.phone && c.phone !== 'Add phone' ? ` · ${c.phone}` : ''}
+                      {c.serviceDetails ? ` · ${c.serviceDetails}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {cleanWa.length >= 7 && (
+                      <a
+                        href={`https://wa.me/${cleanWa}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-semibold"
+                      >
+                        <MessageCircle className="w-3 h-3" />
+                        <span>WhatsApp</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenLogModal(c)}
+                      className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-md text-[11px] font-semibold cursor-pointer"
+                    >
+                      Log
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMarkSent(c)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-md text-[11px] font-semibold cursor-pointer"
+                      title="Mark pending item as sent to customer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Mark Sent</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 4-Column KPI Strip */}
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
         <button
@@ -418,6 +574,29 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
             </span>
             <span className="text-[11px] font-medium text-slate-500 tabular-nums">
               {metrics.activeCount} active leads
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStageTab('PENDING_SEND')}
+          className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+        >
+          <div className="text-xs font-medium text-slate-500 flex items-center justify-between">
+            <span>Pending to Send</span>
+            <Send className={`w-3.5 h-3.5 ${metrics.pendingToSendCount > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                metrics.pendingToSendCount > 0 ? 'text-amber-600' : 'text-slate-900'
+              }`}
+            >
+              {metrics.pendingToSendCount}
+            </span>
+            <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+              {metrics.pendingToSendCount > 0 ? 'Waiting to send' : 'All sent'}
             </span>
           </div>
         </button>
@@ -444,25 +623,8 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
               {metrics.dueCount}
             </span>
             <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-              {metrics.overdueCount > 0 ? `${metrics.overdueCount} overdue` : 'Today & overdue'}
+              {metrics.overdueCount > 0 ? `${metrics.overdueCount} overdue` : `${metrics.hotCount} hot leads`}
             </span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStageTab('HOT')}
-          className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
-        >
-          <div className="text-xs font-medium text-slate-500 flex items-center justify-between">
-            <span>Hot Leads</span>
-            <Flame className="w-3.5 h-3.5 text-orange-500" />
-          </div>
-          <div className="mt-1.5 flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.hotCount}
-            </span>
-            <span className="text-[11px] font-medium text-slate-500">High intent</span>
           </div>
         </button>
 
@@ -471,7 +633,10 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
           onClick={() => setStageTab('Converted')}
           className="p-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
         >
-          <div className="text-xs font-medium text-slate-500">Open Pipeline / Converted</div>
+          <div className="text-xs font-medium text-slate-500 flex items-center justify-between">
+            <span>Open Pipeline / Converted</span>
+            <Flame className="w-3.5 h-3.5 text-orange-500" />
+          </div>
           <div className="mt-1.5 flex items-baseline justify-between gap-2">
             <span className="text-lg font-bold font-mono text-emerald-700 tabular-nums truncate">
               {metrics.pipelineText}
@@ -490,6 +655,7 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
           {(
             [
               { id: 'ALL', label: `All (${branchScopedCustomers.length})` },
+              { id: 'PENDING_SEND', label: `Pending to Send (${metrics.pendingToSendCount})` },
               { id: 'DUE', label: `Due Today & Overdue (${metrics.dueCount})` },
               { id: 'HOT', label: `Hot (${metrics.hotCount})` },
               ...ALL_STAGES.map((st) => ({
@@ -609,6 +775,7 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
               <tbody className="divide-y divide-slate-100">
                 {filteredCustomers.map((c) => {
                   const dueInfo = getFollowupDateStatus(c.nextFollowupDate, c.stage);
+                  const pendingSend = isCustomerPendingToSend(c);
                   const cleanWa = (c.whatsapp || c.phone || '').replace(/[^0-9]/g, '');
                   const logsCount = c.followupLogs?.length || 0;
                   const latestLog = logsCount > 0 ? c.followupLogs![0] : null;
@@ -620,7 +787,12 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
                       : 'text-slate-500';
 
                   return (
-                    <tr key={c.id} className="hover:bg-slate-50/70 transition-colors align-top">
+                    <tr
+                      key={c.id}
+                      className={`hover:bg-slate-50/70 transition-colors align-top ${
+                        pendingSend ? 'bg-amber-50/40' : ''
+                      }`}
+                    >
                       <td className="py-3 px-4 min-w-[200px]">
                         <div className="flex items-start gap-2">
                           <span className="text-sm leading-none mt-0.5">
@@ -635,6 +807,12 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
                               {c.companyName ? ` · ${c.companyName}` : ''}
                               {` · ${c.branch}`}
                             </div>
+                            {pendingSend && (
+                              <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 rounded text-[10px] font-bold">
+                                <Clock className="w-2.5 h-2.5 shrink-0" />
+                                <span>Pending to Send{c.pendingSendItem ? `: ${c.pendingSendItem}` : ''}</span>
+                              </div>
+                            )}
                             {c.leadSource && (
                               <div className="text-[10px] text-slate-400 mt-0.5">
                                 Source: {c.leadSource}
@@ -761,6 +939,28 @@ export const CustomerFollowupDatabaseView: React.FC<CustomerFollowupDatabaseView
 
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1">
+                          {pendingSend ? (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkSent(c)}
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-semibold transition-colors cursor-pointer"
+                              title="Mark pending quote/document as sent to customer"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Mark Sent</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkPendingToSend(c)}
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-md text-[11px] font-semibold transition-colors cursor-pointer"
+                              title="Flag this customer as Pending to Send so it alerts on User & Admin dashboards"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>To Send</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => onOpenLogModal(c)}

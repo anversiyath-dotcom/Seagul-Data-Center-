@@ -148,7 +148,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'fullName', 'companyName', 'customerType', 'phone', 'whatsapp',
           'email', 'nationality', 'branch', 'interestedService', 'serviceDetails',
-          'leadSource', 'stage', 'priority', 'estimatedValue', 'currency',
+          'leadSource', 'stage', 'priority', 'pendingToSend', 'pendingSendItem', 'estimatedValue', 'currency',
           'nextFollowupDate', 'lastContactedAt', 'assignedUserId', 'assignedUserName',
           'notes', 'followupLogs', 'linkedVisaId', 'linkedTicketId',
           'createdAt', 'updatedAt', 'createdBy'
@@ -160,7 +160,7 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
         && data.branch in ['Dubai', 'Negombo']
         && data.interestedService in ['Visa', 'Air Ticket', 'Visa & Ticket', 'Tour Package', 'Corporate Account', 'Other']
-        && data.stage in ['New Lead', 'Contacted', 'Quote Sent', 'Negotiation', 'Follow-Up Due', 'Converted', 'Lost']
+        && data.stage in ['New Lead', 'Pending to Send', 'Contacted', 'Quote Sent', 'Negotiation', 'Follow-Up Due', 'Converted', 'Lost']
         && data.priority in ['Hot', 'Warm', 'Cold']
         && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
@@ -171,6 +171,8 @@ service cloud.firestore {
         && (!('nationality' in data) || (data.nationality is string && data.nationality.size() <= 80))
         && (!('serviceDetails' in data) || (data.serviceDetails is string && data.serviceDetails.size() <= 300))
         && (!('leadSource' in data) || (data.leadSource is string && data.leadSource.size() <= 80))
+        && (!('pendingToSend' in data) || data.pendingToSend is bool)
+        && (!('pendingSendItem' in data) || (data.pendingSendItem is string && data.pendingSendItem.size() <= 160))
         && (!('estimatedValue' in data) || (data.estimatedValue is number && data.estimatedValue >= 0 && data.estimatedValue <= 1000000000))
         && (!('nextFollowupDate' in data) || (data.nextFollowupDate is string && data.nextFollowupDate.size() <= 32))
         && (!('lastContactedAt' in data) || (data.lastContactedAt is string && data.lastContactedAt.size() <= 32))

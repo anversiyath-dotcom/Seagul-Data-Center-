@@ -151,7 +151,7 @@ async function startServer() {
 
   // Helper to run GenAI generation with active supported models and exponential backoff
   const generateWithFallback = async (ai: GoogleGenAI, requestConfig: any) => {
-    const models = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+    const models = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"];
     let lastError: any = null;
 
     for (const model of models) {
@@ -574,6 +574,164 @@ Format all dates strictly as DD/MM/YYYY. If any field is not visible or unreadab
     } catch (error: any) {
       console.error("Passport Parsing Error:", error);
       const classified = classifyGeminiError(error, "Failed to process passport document image");
+      res.status(classified.statusCode).json({
+        success: false,
+        isQuotaExceeded: classified.isQuotaExceeded,
+        imageAttachment: resolvedDataUrl || undefined,
+        error: classified.message,
+      });
+    }
+  });
+
+  // API Route to parse multiple applicants from a group passport/visa document, sheet, or multi-page PDF
+  app.post("/api/parse-group-visas", async (req, res) => {
+    let resolvedDataUrl = "";
+    try {
+      const { image, mimeType, imageUrl } = req.body;
+      if (!image && !imageUrl) {
+        return res.status(400).json({ error: "No image data or document link provided" });
+      }
+
+      let cleanBase64 = "";
+      let finalMimeType = mimeType || "image/jpeg";
+
+      if (imageUrl) {
+        const fetched = await fetchImageFromUrl(imageUrl);
+        cleanBase64 = fetched.cleanBase64;
+        finalMimeType = fetched.mimeType;
+        resolvedDataUrl = fetched.dataUrl;
+      } else if (image) {
+        const extracted = extractBase64AndMime(image, mimeType);
+        cleanBase64 = extracted.cleanBase64;
+        finalMimeType = extracted.finalMimeType;
+        resolvedDataUrl = image.startsWith("data:") ? image : `data:${finalMimeType};base64,${cleanBase64}`;
+      }
+
+      const ai = getAI();
+      const prompt = `You are an expert immigration document OCR scanner and travel agency batch processor specialized in UAE Visas, Entry Permits, E-Visas, Group Passenger Manifests, and Passports.
+Analyze the attached image or multi-page PDF carefully. It may contain ONE passport/visa OR MULTIPLE passports, e-visas, or passenger rows for a group visa application.
+
+CRITICAL INSTRUCTIONS:
+1. Extract EVERY distinct applicant/passenger found in the document into the "applicants" array (in order of appearance). If there is only 1 person, return an array with 1 object.
+2. Every single date ("expiryDate", "passportExpiry", "entryDate", "dateOfBirth") MUST be returned as a complete full date strictly formatted as DD/MM/YYYY with a 4-digit year (e.g. 08/08/2025, 21/02/2035, 15/08/1992). NEVER return a 2-digit year.
+3. For each applicant, extract:
+   - "lastName": Surname / Last Name in ALL CAPS
+   - "firstName": Given Names / First Name in ALL CAPS
+   - "passportNo": Passport Number in ALL CAPS (no spaces)
+   - "passportExpiry": Passport Expiry Date in DD/MM/YYYY (if present on a passport page)
+   - "nationality": Country of Citizenship in ALL CAPS (e.g. SRI LANKAN, INDIAN)
+   - "dateOfBirth": Date of Birth in DD/MM/YYYY
+   - "unifiedNumber": UAE Unified Number / UID / UDB if visible
+   - "icpFileNo": ICP Application No / Entry Permit No / Visa File No if visible
+   - "entryDate": Entry Date in DD/MM/YYYY if visible
+   - "expiryDate": Visa Validity Expiry Date in DD/MM/YYYY if visible
+   - "visaCategory": Visa category/duration if visible (e.g. 60 Days (P), 30 Days (P), Dubai Tour, Umrah Visa)
+   - "destinationCountry": Destination country if visible (e.g. "United Arab Emirates (UAE)", "Saudi Arabia")
+   - "status": Visa status if visible (e.g. In Process, Posted, Approved, Extended, Used)
+4. Also fill "shared" with any group-wide details visible (e.g. "groupName" if a family/tour/company group title is shown, "destinationCountry", "visaCategory", "entryDate", "expiryDate", "status").
+5. If a field is not visible or unreadable, return an empty string "" for that field.`;
+
+      const response = await generateWithFallback(ai, {
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                data: cleanBase64,
+                mimeType: finalMimeType,
+              },
+            },
+            {
+              text: prompt,
+            },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              shared: {
+                type: Type.OBJECT,
+                properties: {
+                  groupName: { type: Type.STRING, description: "Group or family title if visible" },
+                  destinationCountry: { type: Type.STRING, description: "Shared destination country" },
+                  visaCategory: { type: Type.STRING, description: "Shared visa category or duration" },
+                  entryDate: { type: Type.STRING, description: "Shared entry date in DD/MM/YYYY" },
+                  expiryDate: { type: Type.STRING, description: "Shared visa expiry date in DD/MM/YYYY" },
+                  status: { type: Type.STRING, description: "Shared visa status" },
+                },
+              },
+              applicants: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    lastName: { type: Type.STRING, description: "Surname / Last Name in UPPERCASE" },
+                    firstName: { type: Type.STRING, description: "Given Names / First Name in UPPERCASE" },
+                    passportNo: { type: Type.STRING, description: "Passport Number in UPPERCASE" },
+                    passportExpiry: { type: Type.STRING, description: "Passport Expiry Date in DD/MM/YYYY" },
+                    nationality: { type: Type.STRING, description: "Nationality in UPPERCASE" },
+                    dateOfBirth: { type: Type.STRING, description: "Date of Birth in DD/MM/YYYY" },
+                    unifiedNumber: { type: Type.STRING, description: "UAE Unified Number / UID" },
+                    icpFileNo: { type: Type.STRING, description: "ICP Visa File / Application Number" },
+                    entryDate: { type: Type.STRING, description: "Entry Date in DD/MM/YYYY" },
+                    expiryDate: { type: Type.STRING, description: "Visa Expiry Date in DD/MM/YYYY" },
+                    visaCategory: { type: Type.STRING, description: "Visa category or duration" },
+                    destinationCountry: { type: Type.STRING, description: "Destination country" },
+                    status: { type: Type.STRING, description: "Visa status" },
+                  },
+                },
+              },
+            },
+            required: ["applicants"],
+          },
+        },
+      });
+
+      const parsedData = safeParseModelJson(response.text);
+      const rawShared = parsedData?.shared && typeof parsedData.shared === "object" ? parsedData.shared : {};
+      const shared = {
+        ...rawShared,
+        entryDate: rawShared.entryDate ? normalizeToFullDateServer(rawShared.entryDate) : "",
+        expiryDate: rawShared.expiryDate ? normalizeToFullDateServer(rawShared.expiryDate) : "",
+      };
+
+      const rawApplicants = Array.isArray(parsedData?.applicants) ? parsedData.applicants : [];
+      const applicants = rawApplicants
+        .map((a: any) => ({
+          lastName: a?.lastName ? String(a.lastName).trim().toUpperCase() : "",
+          firstName: a?.firstName ? String(a.firstName).trim().toUpperCase() : "",
+          passportNo: a?.passportNo ? String(a.passportNo).trim().toUpperCase().replace(/\s+/g, "") : "",
+          passportExpiry: a?.passportExpiry ? normalizeToFullDateServer(a.passportExpiry) : "",
+          nationality: a?.nationality ? String(a.nationality).trim().toUpperCase() : "",
+          dateOfBirth: a?.dateOfBirth ? normalizeToFullDateServer(a.dateOfBirth, true) : "",
+          unifiedNumber: a?.unifiedNumber ? String(a.unifiedNumber).trim() : "",
+          icpFileNo: a?.icpFileNo ? String(a.icpFileNo).trim() : "",
+          entryDate: a?.entryDate ? normalizeToFullDateServer(a.entryDate) : "",
+          expiryDate: a?.expiryDate ? normalizeToFullDateServer(a.expiryDate) : "",
+          visaCategory: a?.visaCategory ? String(a.visaCategory).trim() : "",
+          destinationCountry: a?.destinationCountry ? String(a.destinationCountry).trim() : "",
+          status: a?.status ? String(a.status).trim() : "",
+        }))
+        .filter(
+          (a: any) =>
+            a.lastName ||
+            a.firstName ||
+            a.passportNo ||
+            a.unifiedNumber ||
+            a.icpFileNo
+        );
+
+      res.json({
+        success: true,
+        shared,
+        applicants,
+        imageAttachment: resolvedDataUrl || undefined,
+      });
+    } catch (error: any) {
+      console.error("Group Visa Parsing Error:", error);
+      const classified = classifyGeminiError(error, "Failed to process group visa document");
       res.status(classified.statusCode).json({
         success: false,
         isQuotaExceeded: classified.isQuotaExceeded,

@@ -7,7 +7,7 @@ import {
   CustomerLeadStage,
   UserAccount,
 } from '../types';
-import { X, MessageSquarePlus, Clock, Phone, MessageCircle, Mail, Calendar } from 'lucide-react';
+import { X, MessageSquarePlus, Clock, Phone, MessageCircle, Mail, Calendar, Send } from 'lucide-react';
 
 interface LogFollowupModalProps {
   customer: CustomerFollowup | null;
@@ -27,6 +27,7 @@ const CHANNELS: CustomerFollowupChannel[] = [
 
 const STAGES: CustomerLeadStage[] = [
   'New Lead',
+  'Pending to Send',
   'Contacted',
   'Quote Sent',
   'Negotiation',
@@ -60,6 +61,8 @@ export const LogFollowupModal: React.FC<LogFollowupModalProps> = ({
   const [stage, setStage] = useState<CustomerLeadStage>('Contacted');
   const [priority, setPriority] = useState<CustomerLeadPriority>('Warm');
   const [nextFollowupDate, setNextFollowupDate] = useState('');
+  const [pendingToSend, setPendingToSend] = useState(false);
+  const [pendingSendItem, setPendingSendItem] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -70,6 +73,8 @@ export const LogFollowupModal: React.FC<LogFollowupModalProps> = ({
     setOutcome('');
     setStage(customer.stage === 'New Lead' ? 'Contacted' : customer.stage);
     setPriority(customer.priority);
+    setPendingToSend(Boolean(customer.pendingToSend || customer.stage === 'Pending to Send'));
+    setPendingSendItem(customer.pendingSendItem || '');
     setNextFollowupDate(customer.nextFollowupDate || addDaysIso(2));
     setError(null);
     setIsSaving(false);
@@ -103,16 +108,22 @@ export const LogFollowupModal: React.FC<LogFollowupModalProps> = ({
       byUserName: currentUser.displayName,
     };
 
+    const isPending = pendingToSend || stage === 'Pending to Send';
     const updatedLogs = [newLog, ...(customer.followupLogs || [])].slice(0, 100);
     const updated: CustomerFollowup = {
       ...customer,
       stage,
       priority,
+      pendingToSend: isPending,
+      ...(isPending && pendingSendItem.trim() ? { pendingSendItem: pendingSendItem.trim().slice(0, 160) } : {}),
       lastContactedAt: getTodayIso(),
       ...(nextFollowupDate.trim() ? { nextFollowupDate: nextFollowupDate.trim() } : {}),
       followupLogs: updatedLogs,
       updatedAt: now.toISOString(),
     };
+    if (!isPending) {
+      delete updated.pendingSendItem;
+    }
     if (!nextFollowupDate.trim()) {
       delete updated.nextFollowupDate;
     }
@@ -235,7 +246,15 @@ export const LogFollowupModal: React.FC<LogFollowupModalProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">Update Stage</label>
                 <select
                   value={stage}
-                  onChange={(e) => setStage(e.target.value as CustomerLeadStage)}
+                  onChange={(e) => {
+                    const next = e.target.value as CustomerLeadStage;
+                    setStage(next);
+                    if (next === 'Pending to Send') {
+                      setPendingToSend(true);
+                    } else if (next === 'Quote Sent' || next === 'Converted' || next === 'Lost') {
+                      setPendingToSend(false);
+                    }
+                  }}
                   className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-blue-500"
                 >
                   {STAGES.map((st) => (
@@ -271,6 +290,34 @@ export const LogFollowupModal: React.FC<LogFollowupModalProps> = ({
                   className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-mono focus:outline-none focus:border-blue-500"
                 />
               </div>
+            </div>
+
+            <div className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pendingToSend || stage === 'Pending to Send'}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setPendingToSend(checked);
+                    if (!checked && stage === 'Pending to Send') {
+                      setStage('Quote Sent');
+                    }
+                  }}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                <Send className="w-3 h-3 text-amber-600" />
+                <span>Pending to Send to Customer (Show on User &amp; Admin Dashboards)</span>
+              </label>
+              {(pendingToSend || stage === 'Pending to Send') && (
+                <input
+                  type="text"
+                  value={pendingSendItem}
+                  onChange={(e) => setPendingSendItem(e.target.value)}
+                  placeholder="Item pending to send (e.g. Quote, E-Visa Copy, Air Ticket)..."
+                  className="w-full px-2.5 py-1.5 border border-amber-300 rounded-md bg-amber-50/40 text-xs focus:outline-none focus:border-amber-500"
+                />
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

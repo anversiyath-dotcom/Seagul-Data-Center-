@@ -72,7 +72,7 @@ import { UserAccountsModal } from './components/UserAccountsModal';
 import { FinancialAccountingView } from './components/FinancialAccountingView';
 import { PassengerDossierTracker } from './components/PassengerDossierTracker';
 import { AddCommissionModal } from './components/AddCommissionModal';
-import { CustomerFollowupDatabaseView, getFollowupDateStatus } from './components/CustomerFollowupDatabaseView';
+import { CustomerFollowupDatabaseView, getFollowupDateStatus, isCustomerPendingToSend } from './components/CustomerFollowupDatabaseView';
 import { CustomerFollowupModal } from './components/CustomerFollowupModal';
 import { LogFollowupModal } from './components/LogFollowupModal';
 
@@ -450,6 +450,10 @@ export default function App() {
     ).length;
   }, [branchScopedCustomerFollowups]);
 
+  const pendingToSendCount = React.useMemo(() => {
+    return branchScopedCustomerFollowups.filter((c) => isCustomerPendingToSend(c)).length;
+  }, [branchScopedCustomerFollowups]);
+
   // Filters
   const [selectedTicketStatusFilter, setSelectedTicketStatusFilter] = useState<string>('ALL');
   const [selectedVisaStatusFilter, setSelectedVisaStatusFilter] = useState<string>('ALL');
@@ -518,6 +522,7 @@ export default function App() {
       const converted: CustomerFollowup = {
         ...convertingCustomerForTicket,
         stage: 'Converted',
+        pendingToSend: false,
         linkedTicketId: newTicket.id,
         lastContactedAt: todayIso,
         followupLogs: [
@@ -600,6 +605,7 @@ export default function App() {
     const converted: CustomerFollowup = {
       ...convertingCustomerForVisa,
       stage: 'Converted',
+      pendingToSend: false,
       linkedVisaId: visaRecord.id,
       lastContactedAt: todayIso,
       followupLogs: [
@@ -879,6 +885,7 @@ export default function App() {
         visaCount={visas.length}
         customerCount={branchScopedCustomerFollowups.length}
         dueFollowupsCount={dueFollowupsCount}
+        pendingToSendCount={pendingToSendCount}
         onLogout={handleLogout}
         onOpenCompanySettings={() => setIsCompanySettingsOpen(true)}
         onOpenUserAccounts={() => setIsUserAccountsOpen(true)}
@@ -1022,6 +1029,7 @@ export default function App() {
               setIsAddCustomerOpen(true);
             }}
             onOpenCustomerLog={(cust) => setLoggingCustomer(cust)}
+            onSaveCustomerFollowup={handleSaveCustomerFollowup}
             onOpenAddCommission={(preselectedUid) => {
               setEditingCommission(null);
               setPreselectedCommissionUserId(preselectedUid || null);

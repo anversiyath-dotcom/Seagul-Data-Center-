@@ -8,7 +8,7 @@ import {
   CustomerType,
   UserAccount,
 } from '../types';
-import { X, Save, UserPlus, Phone, Mail, Calendar, Building2, User } from 'lucide-react';
+import { X, Save, UserPlus, Phone, Mail, Calendar, Building2, User, Send } from 'lucide-react';
 import { NationalitySelect } from './NationalitySelect';
 
 interface CustomerFollowupModalProps {
@@ -43,6 +43,7 @@ const INTERESTED_SERVICES: CustomerInterestedService[] = [
 
 const LEAD_STAGES: CustomerLeadStage[] = [
   'New Lead',
+  'Pending to Send',
   'Contacted',
   'Quote Sent',
   'Negotiation',
@@ -50,6 +51,15 @@ const LEAD_STAGES: CustomerLeadStage[] = [
   'Converted',
   'Lost',
 ];
+
+const PENDING_SEND_PRESETS = [
+  'Quotation',
+  'E-Visa Copy',
+  'Air Ticket',
+  'Tour Itinerary',
+  'Invoice / Payment Link',
+  'Passport / Docs',
+] as const;
 
 const PRIORITIES: CustomerLeadPriority[] = ['Hot', 'Warm', 'Cold'];
 
@@ -91,6 +101,8 @@ export const CustomerFollowupModal: React.FC<CustomerFollowupModalProps> = ({
   const [leadSource, setLeadSource] = useState<string>('WhatsApp');
   const [stage, setStage] = useState<CustomerLeadStage>('New Lead');
   const [priority, setPriority] = useState<CustomerLeadPriority>('Warm');
+  const [pendingToSend, setPendingToSend] = useState(false);
+  const [pendingSendItem, setPendingSendItem] = useState('');
   const [estimatedValue, setEstimatedValue] = useState('');
   const [currency, setCurrency] = useState(defaultBranch === 'Dubai' ? 'AED' : 'LKR');
   const [nextFollowupDate, setNextFollowupDate] = useState('');
@@ -119,6 +131,8 @@ export const CustomerFollowupModal: React.FC<CustomerFollowupModalProps> = ({
       setLeadSource(editingCustomer.leadSource || 'WhatsApp');
       setStage(editingCustomer.stage || 'New Lead');
       setPriority(editingCustomer.priority || 'Warm');
+      setPendingToSend(Boolean(editingCustomer.pendingToSend || editingCustomer.stage === 'Pending to Send'));
+      setPendingSendItem(editingCustomer.pendingSendItem || '');
       setEstimatedValue(
         editingCustomer.estimatedValue !== undefined ? String(editingCustomer.estimatedValue) : ''
       );
@@ -141,6 +155,8 @@ export const CustomerFollowupModal: React.FC<CustomerFollowupModalProps> = ({
       setLeadSource('WhatsApp');
       setStage('New Lead');
       setPriority('Warm');
+      setPendingToSend(false);
+      setPendingSendItem('');
       setEstimatedValue('');
       setCurrency(defaultBranch === 'Dubai' ? 'AED' : 'LKR');
       setNextFollowupDate(toTodayIso());
@@ -196,6 +212,10 @@ export const CustomerFollowupModal: React.FC<CustomerFollowupModalProps> = ({
       ...(leadSource.trim() ? { leadSource: leadSource.trim().slice(0, 80) } : {}),
       stage,
       priority,
+      pendingToSend: pendingToSend || stage === 'Pending to Send',
+      ...((pendingToSend || stage === 'Pending to Send') && pendingSendItem.trim()
+        ? { pendingSendItem: pendingSendItem.trim().slice(0, 160) }
+        : {}),
       ...(parsedValue !== undefined ? { estimatedValue: Math.round(parsedValue * 100) / 100 } : {}),
       currency: currency.trim() || (branch === 'Dubai' ? 'AED' : 'LKR'),
       ...(nextFollowupDate.trim() ? { nextFollowupDate: nextFollowupDate.trim() } : {}),
@@ -442,7 +462,15 @@ export const CustomerFollowupModal: React.FC<CustomerFollowupModalProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">Pipeline Stage</label>
                 <select
                   value={stage}
-                  onChange={(e) => setStage(e.target.value as CustomerLeadStage)}
+                  onChange={(e) => {
+                    const next = e.target.value as CustomerLeadStage;
+                    setStage(next);
+                    if (next === 'Pending to Send') {
+                      setPendingToSend(true);
+                    } else if (next === 'Quote Sent' || next === 'Converted' || next === 'Lost') {
+                      setPendingToSend(false);
+                    }
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-blue-500"
                 >
                   {LEAD_STAGES.map((st) => (
@@ -547,6 +575,62 @@ export const CustomerFollowupModal: React.FC<CustomerFollowupModalProps> = ({
                   ))}
                 </select>
               </div>
+            </div>
+
+            {/* Pending to Send Toggle & Item */}
+            <div
+              className={`p-3 rounded-lg border transition-colors ${
+                pendingToSend || stage === 'Pending to Send'
+                  ? 'bg-amber-50 border-amber-300'
+                  : 'bg-white border-slate-200'
+              }`}
+            >
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="flex items-center gap-2 font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={pendingToSend || stage === 'Pending to Send'}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setPendingToSend(checked);
+                      if (!checked && stage === 'Pending to Send') {
+                        setStage('Quote Sent');
+                      }
+                    }}
+                    className="w-4 h-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <Send className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Pending to Send to Customer (Alerts User &amp; Admin Dashboards)</span>
+                </span>
+              </label>
+
+              {(pendingToSend || stage === 'Pending to Send') && (
+                <div className="mt-2.5 space-y-2">
+                  <input
+                    type="text"
+                    value={pendingSendItem}
+                    onChange={(e) => setPendingSendItem(e.target.value)}
+                    placeholder="What needs to be sent? e.g. 60 Days Visa Quote, E-Visa Copy, Air Ticket..."
+                    className="w-full px-3 py-1.5 border border-amber-300 rounded-lg bg-white text-xs focus:outline-none focus:border-amber-500"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {PENDING_SEND_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setPendingSendItem(preset)}
+                        className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                          pendingSendItem === preset
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/60'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

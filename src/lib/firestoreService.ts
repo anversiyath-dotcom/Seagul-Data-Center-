@@ -16,6 +16,12 @@ import type { User } from 'firebase/auth';
 import { db, auth } from './firebase';
 import { safeGetItem, safeSetItem } from '../utils/safeStorage';
 import {
+  compressAttachmentDataUrl,
+  getDataUrlByteSize,
+  MAX_STORAGE_ATTACHMENT_BYTES,
+  TARGET_STORAGE_ATTACHMENT_BYTES,
+} from '../utils/documentCompression';
+import {
   TicketFollowup,
   VisaFollowup,
   ActivityComment,
@@ -676,12 +682,54 @@ export async function deleteUserAccount(uid: string) {
   }
 }
 
+async function ensureDataUrlUnder100KB(value?: string): Promise<string | undefined> {
+  if (!value || !value.startsWith('data:')) return value;
+  if (getDataUrlByteSize(value) <= MAX_STORAGE_ATTACHMENT_BYTES) return value;
+  const compressed = await compressAttachmentDataUrl(value, TARGET_STORAGE_ATTACHMENT_BYTES);
+  return compressed.dataUrl;
+}
+
+async function prepareTicketForSave(ticket: TicketFollowup): Promise<TicketFollowup> {
+  if (!ticket.ticketAttachment?.startsWith('data:')) return ticket;
+  const compressedTicketAttachment = await ensureDataUrlUnder100KB(ticket.ticketAttachment);
+  return {
+    ...ticket,
+    ticketAttachment: compressedTicketAttachment,
+  };
+}
+
+async function prepareVisaForSave(visa: VisaFollowup): Promise<VisaFollowup> {
+  const [photoAttachment, passportAttachment, visaAttachment, groupMembers] = await Promise.all([
+    ensureDataUrlUnder100KB(visa.photoAttachment),
+    ensureDataUrlUnder100KB(visa.passportAttachment),
+    ensureDataUrlUnder100KB(visa.visaAttachment),
+    Array.isArray(visa.groupMembers)
+      ? Promise.all(
+          visa.groupMembers.map(async (m) =>
+            m.passportAttachment?.startsWith('data:')
+              ? { ...m, passportAttachment: await ensureDataUrlUnder100KB(m.passportAttachment) }
+              : m
+          )
+        )
+      : Promise.resolve(visa.groupMembers),
+  ]);
+
+  return {
+    ...visa,
+    photoAttachment,
+    passportAttachment,
+    visaAttachment,
+    groupMembers,
+  };
+}
+
 // Single Item Mutations
 export async function saveTicketToFirestore(ticket: TicketFollowup) {
   const path = `${TICKETS_COLLECTION}/${ticket.id}`;
   try {
-    const docRef = doc(db, TICKETS_COLLECTION, ticket.id);
-    await setDoc(docRef, cleanUndefined(ticket), { merge: true });
+    const preparedTicket = await prepareTicketForSave(ticket);
+    const docRef = doc(db, TICKETS_COLLECTION, preparedTicket.id);
+    await setDoc(docRef, cleanUndefined(preparedTicket), { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -700,8 +748,9 @@ export async function deleteTicketFromFirestore(id: string) {
 export async function saveVisaToFirestore(visa: VisaFollowup) {
   const path = `${VISAS_COLLECTION}/${visa.id}`;
   try {
-    const docRef = doc(db, VISAS_COLLECTION, visa.id);
-    await setDoc(docRef, cleanUndefined(visa), { merge: true });
+    const preparedVisa = await prepareVisaForSave(visa);
+    const docRef = doc(db, VISAS_COLLECTION, preparedVisa.id);
+    await setDoc(docRef, cleanUndefined(preparedVisa), { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -848,6 +897,14 @@ function sanitizeCustomerFollowupPayload(customer: CustomerFollowup): CustomerFo
     ...(customer.leadSource?.trim() ? { leadSource: customer.leadSource.trim().slice(0, 80) } : {}),
     stage: customer.stage || 'New Lead',
     priority: customer.priority || 'Warm',
+    ...(customer.pendingToSend !== undefined
+      ? { pendingToSend: Boolean(customer.pendingToSend) }
+      : customer.stage === 'Pending to Send'
+      ? { pendingToSend: true }
+      : {}),
+    ...((customer.pendingToSend || customer.stage === 'Pending to Send') && customer.pendingSendItem?.trim()
+      ? { pendingSendItem: customer.pendingSendItem.trim().slice(0, 160) }
+      : {}),
     ...(customer.estimatedValue !== undefined && !isNaN(Number(customer.estimatedValue))
       ? { estimatedValue: Math.max(0, Number(customer.estimatedValue)) }
       : {}),

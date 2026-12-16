@@ -11,6 +11,11 @@ import {
   normalizeGitHubUrl,
   normalizeToFullDate,
   readAndOptimizeDocumentFile,
+  readAndCompressBlob,
+  compressAttachmentDataUrl,
+  getDataUrlByteSize,
+  formatFileSizeKB,
+  TARGET_STORAGE_ATTACHMENT_BYTES,
   safeParseJsonResponse,
 } from '../utils/imageUrlHelpers';
 import { isPaidPaymentStatus, isPartialPaymentStatus, isUnpaidPaymentStatus } from '../utils/paymentUtils';
@@ -454,9 +459,9 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
     setIsScanningTicket(true);
 
     try {
-      const { dataUrl, mimeType } = await readAndOptimizeDocumentFile(file);
+      const { dataUrl, ocrDataUrl, ocrMimeType } = await readAndOptimizeDocumentFile(file);
       setTicketAttachment(dataUrl);
-      await extractTicketFromDataUrl(dataUrl, mimeType);
+      await extractTicketFromDataUrl(ocrDataUrl, ocrMimeType);
     } catch (err: any) {
       setIsScanningTicket(false);
       setScanStatus({
@@ -493,12 +498,14 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
 
       if (response.ok && result.success && result.data) {
         if (result.imageAttachment) {
-          setTicketAttachment(result.imageAttachment);
+          const compressed = await compressAttachmentDataUrl(result.imageAttachment, TARGET_STORAGE_ATTACHMENT_BYTES);
+          setTicketAttachment(compressed.dataUrl);
           setTicketFileName(fileName);
         }
         applyParsedTicketData(result.data);
       } else if (result.imageAttachment) {
-        setTicketAttachment(result.imageAttachment);
+        const compressed = await compressAttachmentDataUrl(result.imageAttachment, TARGET_STORAGE_ATTACHMENT_BYTES);
+        setTicketAttachment(compressed.dataUrl);
         setTicketFileName(fileName);
         setScanStatus({
           type: 'error',
@@ -510,13 +517,9 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
           const directRes = await fetch(normalized);
           if (directRes.ok) {
             const blob = await directRes.blob();
-            const reader = new FileReader();
-            reader.onload = (e) => {
-              const dataUrl = e.target?.result as string;
-              setTicketAttachment(dataUrl);
-              setTicketFileName(fileName);
-            };
-            reader.readAsDataURL(blob);
+            const compressedDataUrl = await readAndCompressBlob(blob);
+            setTicketAttachment(compressedDataUrl);
+            setTicketFileName(fileName);
             setScanStatus({
               type: 'error',
               message: result.error || 'Ticket document retrieved and attached from GitHub link! Please enter ticket details manually.'
@@ -1463,7 +1466,9 @@ export const AddTicketModal: React.FC<AddTicketModalProps> = ({
                     </div>
                     <div className="text-[10px] text-emerald-400 font-bold flex items-center gap-1 mt-0.5">
                       <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                      <span>Ticket Document Attached</span>
+                      <span>
+                        Ticket Document Attached{ticketAttachment.startsWith('data:') ? ` · ${formatFileSizeKB(getDataUrlByteSize(ticketAttachment))}` : ''}
+                      </span>
                     </div>
                   </div>
                 </div>

@@ -166,7 +166,8 @@ export const DUBAI_SERVICES_CATEGORIES = [
   '60 Days Single Entry',
   '30 Days Multiple Entry',
   '60 Days Multiple Entry',
-  'Sri Lanka Tour'
+  'Sri Lanka Tour',
+  'Dubai Tour'
 ] as const;
 
 export const SRI_LANKA_VISA_CATEGORIES = [
@@ -180,7 +181,8 @@ export const SRI_LANKA_VISA_CATEGORIES = [
   '1 Year Business Multiple Entry',
   'Transit Visa',
   'Work / Employment Visa',
-  'Sri Lanka Tour'
+  'Sri Lanka Tour',
+  'Dubai Tour'
 ] as const;
 
 export const VISA_CATEGORIES = [
@@ -420,6 +422,7 @@ export interface SalesCommission {
 
 export type CustomerLeadStage =
   | 'New Lead'
+  | 'Pending to Send'
   | 'Contacted'
   | 'Quote Sent'
   | 'Negotiation'
@@ -471,6 +474,8 @@ export interface CustomerFollowup {
   leadSource?: string;
   stage: CustomerLeadStage;
   priority: CustomerLeadPriority;
+  pendingToSend?: boolean;
+  pendingSendItem?: string;
   estimatedValue?: number;
   currency: string;
   nextFollowupDate?: string; // YYYY-MM-DD

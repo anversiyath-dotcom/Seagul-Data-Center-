@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { SeagullLogo } from './SeagullLogo';
 import { TicketQrCode } from './TicketQrCode';
-import { normalizeToFullDate } from '../utils/imageUrlHelpers';
+import { normalizeToFullDate, readAndOptimizeDocumentFile } from '../utils/imageUrlHelpers';
 import { getNationalityFlag } from '../data/nationalities';
 
 interface UnifiedGroupApplicant {
@@ -270,7 +270,7 @@ export const VisaRecordingReceiptPrint: React.FC<VisaRecordingReceiptPrintProps>
     return unifiedApplicants.filter((a) => Boolean(a.photoAttachment));
   }, [isGroupApplication, unifiedApplicants]);
 
-  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -279,18 +279,18 @@ export const VisaRecordingReceiptPrint: React.FC<VisaRecordingReceiptPrintProps>
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64 = reader.result as string;
+    try {
+      const { dataUrl } = await readAndOptimizeDocumentFile(file);
       if (onUpdateVisa) {
         onUpdateVisa({
           ...visa,
-          photoAttachment: base64,
+          photoAttachment: dataUrl,
           photoFileName: file.name
         });
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      // ignore read errors
+    }
   };
 
   const handleRemovePhoto = (e: React.MouseEvent) => {
